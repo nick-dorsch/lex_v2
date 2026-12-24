@@ -12,6 +12,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
+import { loadPreferences } from '@/services/preferences';
 import { colors } from '@/theme';
 
 SplashScreen.preventAutoHideAsync();
@@ -24,6 +25,10 @@ export default function RootLayout() {
     Merriweather_500Medium,
     Merriweather_700Bold,
   });
+
+  useEffect(() => {
+    loadPreferences().catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (fontsLoaded) SplashScreen.hideAsync();

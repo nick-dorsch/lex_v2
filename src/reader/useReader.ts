@@ -36,13 +36,59 @@ export interface ReaderState {
   shown: store.Sentence[];
   /** Every token on screen, in order. Offsets run on across sentences, a space apart. */
   tokens: ReaderToken[];
-  /** The tokens split into paragraphs, each with the index of its first token in `tokens`. */
-  blocks: { offset: number; tokens: ReaderToken[] }[];
+  /**
+   * What is on the page, in reading order: the group being read (offset 0) and the groups
+   * either side of it, which sit dimmed above and below and grow into focus when swiped to.
+   */
+  groups: ReaderGroup[];
+  /**
+   * A counter that moves by one with each swipe, so the page can animate from one group to its
+   * neighbour. A jump changes it by more than one: nothing on the page is a neighbour any more.
+   */
+  slot: number;
   statuses: Map<string, store.WordStatus>;
   counts: store.VocabCounts;
 }
 
-export type ReaderToken = Token & { /** Index into `shown`. */ sentence: number };
+export type ReaderToken = Token & { /** Index into the group's sentences. */ sentence: number };
+
+export interface ReaderGroup {
+  /** Index of the group's first sentence in the book: stable while the group is on the page. */
+  start: number;
+  /** Groups from the one being read: negative before it, positive after. */
+  offset: number;
+  sentences: store.Sentence[];
+  tokens: ReaderToken[];
+  /** The tokens split into paragraphs, each with the index of its first token in `tokens`. */
+  blocks: { offset: number; tokens: ReaderToken[] }[];
+  chars: number;
+}
+
+/**
+ * How many groups are laid out either side of the one being read: enough to fill the page
+ * above and below, and one more that is out of sight until a swipe brings it in.
+ */
+export const NEIGHBOURS = 5;
+/** Sentences loaded either side: enough to form the neighbouring groups. */
+const REACH = (NEIGHBOURS + 1) * GROUP_MAX;
+/** Added to the slot on a jump, to put it out of reach of everything on the page. */
+const JUMP = 10;
+
+function buildGroup(sentences: store.Sentence[], offset: number): ReaderGroup {
+  const tokens: ReaderToken[] = [];
+  const blocks: ReaderGroup['blocks'] = [];
+  let shift = 0;
+  sentences.forEach((sentence, k) => {
+    if (k === 0 || sentence.paragraphStart) blocks.push({ offset: tokens.length, tokens: [] });
+    for (const t of tokenize(sentence.text)) {
+      const token = { ...t, start: t.start + shift, end: t.end + shift, sentence: k };
+      tokens.push(token);
+      blocks[blocks.length - 1].tokens.push(token);
+    }
+    shift += sentence.text.length + 1;
+  });
+  return { start: sentences[0].idx, offset, sentences, tokens, blocks, chars: shift };
+}
 
 const wordsOf = (tokens: Token[]) => tokens.flatMap((t) => (t.normalized ? [t.normalized] : []));
 
@@ -55,43 +101,46 @@ export function useReader(bookId: number) {
   const stateRef = useRef<ReaderState | null>(null);
   stateRef.current = state;
 
-  const show = useCallback(async (book: store.Book, sections: store.Section[], labels: string[], position: number) => {
+  const show = useCallback(async (book: store.Book, sections: store.Section[], labels: string[], position: number, slot: number) => {
     const db = await getDb();
-    const window = await store.getSentences(db, book.id, position - GROUP_MAX, position + GROUP_MAX + 1);
+    const window = await store.getSentences(db, book.id, position - REACH, position + REACH + 1);
     const at = window.findIndex((s) => s.idx === position);
     if (at < 0) return setMissing(true);
-    const current = window[at];
-    const shown = window.slice(at, at + groupSize(window, at));
-    const tokens: ReaderToken[] = [];
-    const blocks: ReaderState['blocks'] = [];
-    let shift = 0;
-    shown.forEach((sentence, k) => {
-      if (k === 0 || sentence.paragraphStart) blocks.push({ offset: tokens.length, tokens: [] });
-      for (const t of tokenize(sentence.text)) {
-        const token = { ...t, start: t.start + shift, end: t.end + shift, sentence: k };
-        tokens.push(token);
-        blocks[blocks.length - 1].tokens.push(token);
-      }
-      shift += sentence.text.length + 1;
-    });
-    const words = wordsOf(tokens);
-    await store.markSeen(db, book.language, words);
+    const groupAt = (start: number, offset: number) => buildGroup(window.slice(start, start + groupSize(window, start)), offset);
+    const groups = [groupAt(at, 0)];
+    for (let offset = 1, start = at; offset <= NEIGHBOURS; offset++) {
+      start += groupSize(window, start);
+      if (start >= window.length) break;
+      groups.push(groupAt(start, offset));
+    }
+    for (let offset = -1, start = at; offset >= -NEIGHBOURS; offset--) {
+      const before = previousGroupStart(window, start);
+      if (before == null) break;
+      start = before;
+      groups.unshift(groupAt(start, offset));
+    }
+    const current = groups.find((g) => g.offset === 0)!;
+    await store.markSeen(db, book.language, wordsOf(current.tokens));
     const [statuses, counts] = await Promise.all([
-      store.getWordStatuses(db, book.language, words),
+      store.getWordStatuses(db, book.language, groups.flatMap((g) => wordsOf(g.tokens))),
       store.getVocabCounts(db, book.language),
     ]);
+    // A word not met yet is drawn as it will be once its sentence is read, so that a group
+    // looks the same just before and just after it comes into focus.
+    for (const g of groups) for (const word of wordsOf(g.tokens)) if (!statuses.has(word)) statuses.set(word, 'seen');
     setState({
       book,
       sections,
       labels,
       position,
-      section: sections[current.sectionIdx],
+      section: sections[window[at].sectionIdx],
       window,
-      shown,
-      tokens,
-      blocks,
+      shown: current.sentences,
+      tokens: current.tokens,
+      groups,
       statuses,
       counts,
+      slot,
     });
   }, []);
 
@@ -102,7 +151,7 @@ export function useReader(bookId: number) {
       if (!book) return setMissing(true);
       const [sections, openings] = await Promise.all([store.getSections(db, bookId), store.getSectionOpenings(db, bookId)]);
       const labels = sections.map((s) => sectionLabel(s, openings.get(s.idx)));
-      await show(book, sections, labels, Math.min(book.position, book.sentenceCount - 1));
+      await show(book, sections, labels, Math.min(book.position, book.sentenceCount - 1), 0);
     })();
     return () => abort.current?.abort();
   }, [bookId, show]);
@@ -115,14 +164,14 @@ export function useReader(bookId: number) {
 
   /** Moves to another sentence. Moving forward past a sentence means its unqueried words are known. */
   const goTo = useCallback(
-    async (target: number) => {
+    async (target: number, step: 1 | -1) => {
       const s = stateRef.current;
       if (!s || target < 0 || target >= s.book.sentenceCount || target === s.position) return false;
       deselect();
       const db = await getDb();
       if (target > s.position) await store.promoteSeenToKnown(db, s.book.language, wordsOf(s.tokens));
       await store.setPosition(db, s.book.id, target);
-      await show(s.book, s.sections, s.labels, target);
+      await show(s.book, s.sections, s.labels, target, s.slot + step);
       return true;
     },
     [deselect, show],
@@ -215,13 +264,13 @@ export function useReader(bookId: number) {
       canPrevious: state != null && state.position > 0,
       next: () => {
         const s = stateRef.current;
-        return s ? goTo(s.position + s.shown.length) : Promise.resolve(false);
+        return s ? goTo(s.position + s.shown.length, 1) : Promise.resolve(false);
       },
       previous: () => {
         const s = stateRef.current;
         if (!s) return Promise.resolve(false);
         const start = previousGroupStart(s.window, s.window.findIndex((w) => w.idx === s.position));
-        return start == null ? Promise.resolve(false) : goTo(s.window[start].idx);
+        return start == null ? Promise.resolve(false) : goTo(s.window[start].idx, -1);
       },
       /** Jumps without marking anything known: skipping is not reading. */
       jumpToSection: async (sectionIdx: number) => {
@@ -230,7 +279,7 @@ export function useReader(bookId: number) {
         if (!s || !section) return;
         deselect();
         await store.setPosition(await getDb(), s.book.id, section.firstSentence);
-        await show(s.book, s.sections, s.labels, section.firstSentence);
+        await show(s.book, s.sections, s.labels, section.firstSentence, s.slot + JUMP);
       },
       markSelected: async (status: store.WordStatus) => {
         if (selectedToken?.normalized) await setStatus(selectedToken.normalized, status);

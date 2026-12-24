@@ -1,45 +1,76 @@
 import { ArrowLeft, ChevronUp } from 'lucide-react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Gesture, GestureDetector, ScrollView } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { SectionPicker } from '@/reader/SectionPicker';
 import { ProgressLine, SentenceTokens } from '@/reader/components';
-import { useReader } from '@/reader/useReader';
+import { NEIGHBOURS, useReader, type ReaderGroup } from '@/reader/useReader';
 import { WordCard } from '@/reader/WordCard';
+import { useFontScale } from '@/services/preferences';
 import { colors, fonts, space, type } from '@/theme';
 import { IconButton } from '@/ui/controls';
 
 const SWIPE_DISTANCE = 48;
 const SWIPE_VELOCITY = 600;
-/** How far a sentence slides, fading as it goes, when it leaves or arrives. */
-const TRAVEL = 40;
+/** Finger travel that carries the page a whole step. */
+const DRAG_STEP = 180;
+/** Sentences waiting above and below the one being read: smaller and dimmer. */
+const BACK_SCALE = 0.72;
+const BACK_OPACITY = 0.36;
+/** Each sentence further from the one being read is this much fainter than the last. */
+const BACK_FADE = 0.82;
+/** Space around the group being read, and between the dimmed ones. */
+const FOCUS_GAP = 30;
+const BACK_GAP = 18;
+const PAGE_MARGIN = 24;
 
 export default function Reader() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const reader = useReader(Number(id));
   const { state, hint, selectedToken } = reader;
   const [choosingSection, setChoosingSection] = useState(false);
+  const textScale = useFontScale();
+  const [pageHeight, setPageHeight] = useState(0);
+  /** Full-size height of each group on the page, by its first sentence. */
+  const [heights, setHeights] = useState<Record<number, number>>({});
 
-  // The sentence follows the finger a little, slides away in the direction of travel, and the
-  // next one arrives from the opposite edge.
-  const drag = useRef(new Animated.Value(0)).current;
+  // Where the page is, in slots: it follows the finger and comes to rest on the slot of the
+  // group being read. Every group derives its place, size and brightness from this one value,
+  // so a dimmed sentence grows into focus as the focused one shrinks away.
+  const page = useRef(new Animated.Value(0)).current;
+  const resting = useRef(0);
   const readerRef = useRef(reader);
   readerRef.current = reader;
 
+  const slot = state?.slot;
+  useLayoutEffect(() => {
+    // A swipe has already brought the page here; anything else (a jump) moves it at once.
+    if (slot != null && slot !== resting.current) {
+      resting.current = slot;
+      page.setValue(slot);
+    }
+  }, [slot, page]);
+
   const swipe = useMemo(() => {
     const to = (toValue: number, duration: number) =>
-      new Promise<void>((done) => Animated.timing(drag, { toValue, duration, useNativeDriver: true }).start(() => done()));
-    const settle = () => Animated.timing(drag, { toValue: 0, duration: 90, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
+      new Promise<void>((done) =>
+        Animated.timing(page, { toValue, duration, easing: Easing.out(Easing.quad), useNativeDriver: true }).start(() => done()),
+      );
     let busy = false;
     return Gesture.Pan()
       .runOnJS(true)
       .activeOffsetY([-12, 12])
       .failOffsetX([-24, 24])
       .onUpdate((e) => {
-        if (!busy) drag.setValue(e.translationY * 0.35);
+        if (busy) return;
+        const r = readerRef.current;
+        let steps = Math.max(-1, Math.min(1, -e.translationY / DRAG_STEP));
+        // With nowhere to go, the page gives a little and no more.
+        if ((steps > 0 && !r.canNext) || (steps < 0 && !r.canPrevious)) steps *= 0.15;
+        page.setValue(resting.current + steps);
       })
       .onEnd(async (e) => {
         if (busy) return;
@@ -48,18 +79,22 @@ export default function Reader() {
         const r = readerRef.current;
         // Swiping up scrolls the page forward, as when reading a page of text.
         const canMove = up ? r.canNext : down ? r.canPrevious : false;
-        if (!canMove) return settle();
+        if (!canMove) return void to(resting.current, 120);
         busy = true;
-        await to(up ? -TRAVEL : TRAVEL, 50);
-        await (up ? r.next() : r.previous());
-        drag.setValue(up ? TRAVEL : -TRAVEL);
+        const from = resting.current;
+        resting.current = from + (up ? 1 : -1);
+        await to(resting.current, 150);
+        const moved = await (up ? r.next() : r.previous());
+        if (!moved) {
+          resting.current = from;
+          await to(from, 120);
+        }
         busy = false;
-        settle();
       })
       .onFinalize((_e, success) => {
-        if (!success && !busy) settle();
+        if (!success && !busy) to(resting.current, 120);
       });
-  }, [drag]);
+  }, [page]);
 
   if (reader.missing) {
     return (
@@ -77,9 +112,6 @@ export default function Reader() {
   }
 
   const { book, section } = state;
-  const long = state.shown.reduce((n, s) => n + s.text.length, 0);
-  const sentenceScale = long > 700 ? 0.62 : long > 450 ? 0.74 : long > 280 ? 0.86 : 1;
-  const opacity = drag.interpolate({ inputRange: [-TRAVEL, 0, TRAVEL], outputRange: [0, 1, 0], extrapolate: 'clamp' });
   const selectedStatus = selectedToken?.normalized ? state.statuses.get(selectedToken.normalized) : undefined;
 
   return (
@@ -103,21 +135,36 @@ export default function Reader() {
 
       <View style={styles.page}>
         <GestureDetector gesture={swipe}>
-          <Animated.View style={[styles.sentence, { opacity, transform: [{ translateY: drag }] }]}>
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sentenceContent}>
-              {state.blocks.map((block) => (
-                <SentenceTokens
-                  key={block.offset}
-                  tokens={block.tokens}
-                  indexOffset={block.offset}
-                  statuses={state.statuses}
-                  selected={reader.selected}
-                  onSelect={reader.select}
-                  scale={sentenceScale}
-                />
-              ))}
-            </ScrollView>
-          </Animated.View>
+          <View style={styles.groups} onLayout={(e) => setPageHeight(e.nativeEvent.layout.height)}>
+            {state.groups.map((group, n) => (
+              <Animated.View
+                key={group.start}
+                pointerEvents={group.offset === 0 ? 'auto' : 'none'}
+                onLayout={(e) => {
+                  const height = e.nativeEvent.layout.height;
+                  setHeights((prev) => {
+                    if (prev[group.start] === height) return prev;
+                    // Groups that have left the page are forgotten.
+                    const next: Record<number, number> = { [group.start]: height };
+                    for (const g of readerRef.current.state?.groups ?? []) if (g.start in prev && g.start !== group.start) next[g.start] = prev[g.start];
+                    return next;
+                  });
+                }}
+                style={[styles.group, placement(state.groups, n, state.slot, heights, pageHeight, page)]}>
+                {group.blocks.map((block) => (
+                  <SentenceTokens
+                    key={block.offset}
+                    tokens={block.tokens}
+                    indexOffset={block.offset}
+                    statuses={state.statuses}
+                    selected={group.offset === 0 ? reader.selected : null}
+                    onSelect={reader.select}
+                    scale={fontScale(group.chars) * textScale}
+                  />
+                ))}
+              </Animated.View>
+            ))}
+          </View>
         </GestureDetector>
         {selectedToken && hint && (
           <WordCard
@@ -161,6 +208,48 @@ export default function Reader() {
   );
 }
 
+/** Very long sentences are set in smaller type so they fit the screen. */
+const fontScale = (chars: number) => (chars > 700 ? 0.62 : chars > 450 ? 0.74 : chars > 280 ? 0.86 : 1);
+
+/**
+ * Where group `n` sits for each place the page can be near it: centred and full size when the
+ * page rests on it, small and dim above or below when another group has the focus, fainter the
+ * further away it is, and gone at the far end. Groups are laid out at full size and scaled, never re-set in smaller type, so
+ * their lines do not re-wrap as they change size.
+ */
+function placement(
+  groups: ReaderGroup[],
+  n: number,
+  slot: number,
+  heights: Record<number, number>,
+  pageHeight: number,
+  page: Animated.Value,
+) {
+  const own = heights[groups[n].start];
+  if (own == null || pageHeight === 0) return { opacity: 0 };
+  // A neighbour not on the page or not measured yet is taken to be like this group.
+  const height = (m: number) => (groups[m] && heights[groups[m].start]) || own;
+  /** Shrinks a group taller than the page so that it still fits when in focus. */
+  const fit = (m: number) => Math.min(1, (pageHeight - 2 * PAGE_MARGIN) / height(m));
+  const back = (m: number) => height(m) * fit(m) * BACK_SCALE;
+  const centre = (focus: number) => {
+    if (focus === n) return pageHeight / 2;
+    const step = focus > n ? 1 : -1;
+    let distance = (height(focus) * fit(focus)) / 2 + FOCUS_GAP + back(n) / 2;
+    for (let m = n + step; m !== focus; m += step) distance += back(m) + BACK_GAP;
+    return pageHeight / 2 - step * distance;
+  };
+  const at = slot + groups[n].offset;
+  const steps = Array.from({ length: 2 * NEIGHBOURS + 1 }, (_, i) => i - NEIGHBOURS);
+  const small = fit(n) * BACK_SCALE;
+  const along = (value: (away: number) => number) =>
+    page.interpolate({ inputRange: steps.map((d) => at + d), outputRange: steps.map(value), extrapolate: 'clamp' });
+  return {
+    opacity: along((d) => (d === 0 ? 1 : Math.abs(d) >= NEIGHBOURS ? 0 : BACK_OPACITY * BACK_FADE ** (Math.abs(d) - 1))),
+    transform: [{ translateY: along((d) => centre(n + d) - own / 2) }, { scale: along((d) => (d === 0 ? fit(n) : small)) }],
+  };
+}
+
 /** A vocabulary total that flashes gold and swells for a moment whenever it goes up. */
 function Count({ label, value }: { label: string; value: number }) {
   const flash = useRef(new Animated.Value(0)).current;
@@ -196,8 +285,9 @@ const styles = StyleSheet.create({
   counts: { flexDirection: 'row', gap: space.md, paddingRight: space.sm },
   count: { fontFamily: fonts.regular, fontSize: 12, letterSpacing: 0.4, color: colors.textSubtle },
   page: { flex: 1 },
-  sentence: { flex: 1, paddingHorizontal: space.xl },
-  sentenceContent: { flexGrow: 1, justifyContent: 'center', gap: space.lg, paddingVertical: space.xxl },
+  groups: { flex: 1, overflow: 'hidden' },
+  // Scaled about the left edge of the text, so dimmed sentences keep the same left margin.
+  group: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: space.xl, gap: space.lg, transformOrigin: [space.xl, '50%', 0] },
   footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md },
   section: { flexShrink: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.textMuted },
 });
