@@ -1,13 +1,12 @@
 import { ArrowLeft, ChevronUp } from 'lucide-react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector, ScrollView } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { SectionPicker } from '@/reader/SectionPicker';
 import { ProgressLine, SentenceTokens } from '@/reader/components';
-import { GainBadge } from '@/reader/GainBadge';
 import { useReader } from '@/reader/useReader';
 import { WordCard } from '@/reader/WordCard';
 import { colors, fonts, space, type } from '@/theme';
@@ -16,7 +15,7 @@ import { IconButton } from '@/ui/controls';
 const SWIPE_DISTANCE = 48;
 const SWIPE_VELOCITY = 600;
 /** How far a sentence slides, fading as it goes, when it leaves or arrives. */
-const TRAVEL = 56;
+const TRAVEL = 40;
 
 export default function Reader() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -33,7 +32,7 @@ export default function Reader() {
   const swipe = useMemo(() => {
     const to = (toValue: number, duration: number) =>
       new Promise<void>((done) => Animated.timing(drag, { toValue, duration, useNativeDriver: true }).start(() => done()));
-    const settle = () => Animated.spring(drag, { toValue: 0, useNativeDriver: true, speed: 22, bounciness: 3 }).start();
+    const settle = () => Animated.timing(drag, { toValue: 0, duration: 90, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
     let busy = false;
     return Gesture.Pan()
       .runOnJS(true)
@@ -47,12 +46,11 @@ export default function Reader() {
         const up = e.translationY < -SWIPE_DISTANCE || e.velocityY < -SWIPE_VELOCITY;
         const down = e.translationY > SWIPE_DISTANCE || e.velocityY > SWIPE_VELOCITY;
         const r = readerRef.current;
-        const position = r.state?.position ?? 0;
         // Swiping up scrolls the page forward, as when reading a page of text.
-        const canMove = up ? position < (r.state?.book.sentenceCount ?? 0) - 1 : down ? position > 0 : false;
+        const canMove = up ? r.canNext : down ? r.canPrevious : false;
         if (!canMove) return settle();
         busy = true;
-        await to(up ? -TRAVEL : TRAVEL, 110);
+        await to(up ? -TRAVEL : TRAVEL, 50);
         await (up ? r.next() : r.previous());
         drag.setValue(up ? TRAVEL : -TRAVEL);
         busy = false;
@@ -78,8 +76,8 @@ export default function Reader() {
     );
   }
 
-  const { book, section, current, tokens } = state;
-  const long = current.text.length;
+  const { book, section } = state;
+  const long = state.shown.reduce((n, s) => n + s.text.length, 0);
   const sentenceScale = long > 700 ? 0.62 : long > 450 ? 0.74 : long > 280 ? 0.86 : 1;
   const opacity = drag.interpolate({ inputRange: [-TRAVEL, 0, TRAVEL], outputRange: [0, 1, 0], extrapolate: 'clamp' });
   const selectedStatus = selectedToken?.normalized ? state.statuses.get(selectedToken.normalized) : undefined;
@@ -107,17 +105,20 @@ export default function Reader() {
         <GestureDetector gesture={swipe}>
           <Animated.View style={[styles.sentence, { opacity, transform: [{ translateY: drag }] }]}>
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sentenceContent}>
-              <SentenceTokens
-                tokens={tokens}
-                statuses={state.statuses}
-                selected={reader.selected}
-                onSelect={reader.select}
-                scale={sentenceScale}
-              />
+              {state.blocks.map((block) => (
+                <SentenceTokens
+                  key={block.offset}
+                  tokens={block.tokens}
+                  indexOffset={block.offset}
+                  statuses={state.statuses}
+                  selected={reader.selected}
+                  onSelect={reader.select}
+                  scale={sentenceScale}
+                />
+              ))}
             </ScrollView>
           </Animated.View>
         </GestureDetector>
-        <GainBadge gain={reader.gain} />
         {selectedToken && hint && (
           <WordCard
             key={reader.selected}
@@ -160,11 +161,28 @@ export default function Reader() {
   );
 }
 
+/** A vocabulary total that flashes gold and swells for a moment whenever it goes up. */
 function Count({ label, value }: { label: string; value: number }) {
+  const flash = useRef(new Animated.Value(0)).current;
+  const previous = useRef(value);
+  useEffect(() => {
+    if (value > previous.current) {
+      flash.setValue(1);
+      Animated.timing(flash, { toValue: 0, duration: 700, easing: Easing.out(Easing.quad), useNativeDriver: false }).start();
+    }
+    previous.current = value;
+  }, [value, flash]);
   return (
-    <Text style={styles.count}>
+    <Animated.Text
+      style={[
+        styles.count,
+        {
+          color: flash.interpolate({ inputRange: [0, 1], outputRange: [colors.textSubtle, colors.goldSoft] }),
+          transform: [{ scale: flash.interpolate({ inputRange: [0, 1], outputRange: [1, 1.3] }) }],
+        },
+      ]}>
       <Text style={{ fontFamily: fonts.bold }}>{label}</Text> {value}
-    </Text>
+    </Animated.Text>
   );
 }
 
@@ -179,7 +197,7 @@ const styles = StyleSheet.create({
   count: { fontFamily: fonts.regular, fontSize: 12, letterSpacing: 0.4, color: colors.textSubtle },
   page: { flex: 1 },
   sentence: { flex: 1, paddingHorizontal: space.xl },
-  sentenceContent: { flexGrow: 1, justifyContent: 'center', paddingVertical: space.xxl },
+  sentenceContent: { flexGrow: 1, justifyContent: 'center', gap: space.lg, paddingVertical: space.xxl },
   footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md },
   section: { flexShrink: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.textMuted },
 });

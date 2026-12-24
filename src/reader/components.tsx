@@ -19,6 +19,7 @@ export function SentenceTokens({
   selected,
   onSelect,
   scale = 1,
+  indexOffset = 0,
 }: {
   tokens: Token[];
   statuses: Map<string, WordStatus>;
@@ -26,6 +27,8 @@ export function SentenceTokens({
   onSelect: (index: number) => void;
   /** Shrinks very long sentences so they fit the screen. */
   scale?: number;
+  /** Added to a token's index here to give the index reported and compared with `selected`. */
+  indexOffset?: number;
 }) {
   const text = scale === 1 ? type.sentence : { ...type.sentence, fontSize: type.sentence.fontSize * scale, lineHeight: type.sentence.lineHeight * scale };
   // Tokens with no space between them (a word and its comma, "—¡Un") wrap as one unit, so a
@@ -52,13 +55,13 @@ export function SentenceTokens({
             return (
               <Pressable
                 key={i}
-                onPress={() => onSelect(i)}
+                onPress={() => onSelect(i + indexOffset)}
                 hitSlop={{ top: 6, bottom: 6 }}
                 style={[
                   styles.word,
                   status === 'seen' && styles.wordSeen,
                   status === 'learning' && styles.wordLearning,
-                  selected === i && styles.wordSelected,
+                  selected === i + indexOffset && styles.wordSelected,
                 ]}>
                 <Text style={text}>{token.text}</Text>
               </Pressable>

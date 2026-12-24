@@ -10,10 +10,9 @@ import { getDictionary } from '@/services/dictionary';
 import { getAnthropicKey } from '@/services/secrets';
 import { tokenize, type Token } from '@/text';
 
+import { GROUP_MAX, groupSize, previousGroupStart } from './grouping';
 import { sectionLabel } from './sectionLabel';
 
-/** Neighbouring sentences loaded either side of the one being read, as context for hints. */
-const CONTEXT = 1;
 
 export interface HintState {
   /** undefined while the lookup is running; null if there is no entry or no dictionary. */
@@ -24,14 +23,6 @@ export interface HintState {
   error: string | null;
 }
 
-/** What reading the last sentence added to the vocabulary, shown briefly after swiping on. */
-export interface Gain {
-  /** Changes on every swipe forward, so equal gains in a row still animate. */
-  id: number;
-  known: number;
-  learning: number;
-}
-
 export interface ReaderState {
   book: store.Book;
   sections: store.Section[];
@@ -39,13 +30,19 @@ export interface ReaderState {
   labels: string[];
   position: number;
   section: store.Section;
-  previous: store.Sentence[];
-  current: store.Sentence;
-  next: store.Sentence[];
-  tokens: Token[];
+  /** Sentences loaded around the position: enough to group, go back, and give hints context. */
+  window: store.Sentence[];
+  /** The sentences on screen: one, or a few short ones together. */
+  shown: store.Sentence[];
+  /** Every token on screen, in order. Offsets run on across sentences, a space apart. */
+  tokens: ReaderToken[];
+  /** The tokens split into paragraphs, each with the index of its first token in `tokens`. */
+  blocks: { offset: number; tokens: ReaderToken[] }[];
   statuses: Map<string, store.WordStatus>;
   counts: store.VocabCounts;
 }
+
+export type ReaderToken = Token & { /** Index into `shown`. */ sentence: number };
 
 const wordsOf = (tokens: Token[]) => tokens.flatMap((t) => (t.normalized ? [t.normalized] : []));
 
@@ -54,36 +51,45 @@ export function useReader(bookId: number) {
   const [missing, setMissing] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const [hint, setHint] = useState<HintState | null>(null);
-  const [gain, setGain] = useState<Gain | null>(null);
   const abort = useRef<AbortController | null>(null);
-  /** Word statuses as they were when the current sentence appeared. */
-  const entered = useRef(new Map<string, store.WordStatus>());
   const stateRef = useRef<ReaderState | null>(null);
   stateRef.current = state;
 
   const show = useCallback(async (book: store.Book, sections: store.Section[], labels: string[], position: number) => {
     const db = await getDb();
-    const sentences = await store.getSentences(db, book.id, position - CONTEXT, position + CONTEXT + 1);
-    const current = sentences.find((s) => s.idx === position);
-    if (!current) return setMissing(true);
-    const tokens = tokenize(current.text);
+    const window = await store.getSentences(db, book.id, position - GROUP_MAX, position + GROUP_MAX + 1);
+    const at = window.findIndex((s) => s.idx === position);
+    if (at < 0) return setMissing(true);
+    const current = window[at];
+    const shown = window.slice(at, at + groupSize(window, at));
+    const tokens: ReaderToken[] = [];
+    const blocks: ReaderState['blocks'] = [];
+    let shift = 0;
+    shown.forEach((sentence, k) => {
+      if (k === 0 || sentence.paragraphStart) blocks.push({ offset: tokens.length, tokens: [] });
+      for (const t of tokenize(sentence.text)) {
+        const token = { ...t, start: t.start + shift, end: t.end + shift, sentence: k };
+        tokens.push(token);
+        blocks[blocks.length - 1].tokens.push(token);
+      }
+      shift += sentence.text.length + 1;
+    });
     const words = wordsOf(tokens);
     await store.markSeen(db, book.language, words);
     const [statuses, counts] = await Promise.all([
       store.getWordStatuses(db, book.language, words),
       store.getVocabCounts(db, book.language),
     ]);
-    entered.current = new Map(statuses);
     setState({
       book,
       sections,
       labels,
       position,
       section: sections[current.sectionIdx],
-      previous: sentences.filter((s) => s.idx < position),
-      current,
-      next: sentences.filter((s) => s.idx > position),
+      window,
+      shown,
       tokens,
+      blocks,
       statuses,
       counts,
     });
@@ -114,18 +120,7 @@ export function useReader(bookId: number) {
       if (!s || target < 0 || target >= s.book.sentenceCount || target === s.position) return false;
       deselect();
       const db = await getDb();
-      if (target > s.position) {
-        let known = 0;
-        let learning = 0;
-        for (const [word, status] of s.statuses) {
-          const before = entered.current.get(word);
-          // Still-'seen' words are about to become known; the rest were set by hand on this sentence.
-          if (status === 'seen' || (status === 'known' && before !== 'known')) known++;
-          else if (status === 'learning' && before !== 'learning') learning++;
-        }
-        await store.promoteSeenToKnown(db, s.book.language, wordsOf(s.tokens));
-        setGain((g) => ({ id: (g?.id ?? 0) + 1, known, learning }));
-      }
+      if (target > s.position) await store.promoteSeenToKnown(db, s.book.language, wordsOf(s.tokens));
       await store.setPosition(db, s.book.id, target);
       await show(s.book, s.sections, s.labels, target);
       return true;
@@ -162,11 +157,12 @@ export function useReader(bookId: number) {
       if (!live()) return;
       setHint((h) => h && { ...h, dictionary, dictionaryInstalled: dictionaryDb != null });
 
+      const sentence = s.shown[token.sentence];
       const request: HintRequest = {
         word: token.text,
-        sentence: s.current.text,
-        previousSentence: s.previous.at(-1)?.text,
-        nextSentence: s.next[0]?.text,
+        sentence: sentence.text,
+        previousSentence: s.window.find((w) => w.idx === sentence.idx - 1)?.text,
+        nextSentence: s.window.find((w) => w.idx === sentence.idx + 1)?.text,
         bookTitle: s.book.title,
         bookAuthor: s.book.author,
         language: LANGUAGES[s.book.language] ?? { code: s.book.language, name: s.book.language },
@@ -213,11 +209,20 @@ export function useReader(bookId: number) {
       selected,
       selectedToken,
       hint,
-      gain,
       select,
       deselect,
-      next: () => goTo((stateRef.current?.position ?? 0) + 1),
-      previous: () => goTo((stateRef.current?.position ?? 0) - 1),
+      canNext: state != null && state.position + state.shown.length < state.book.sentenceCount,
+      canPrevious: state != null && state.position > 0,
+      next: () => {
+        const s = stateRef.current;
+        return s ? goTo(s.position + s.shown.length) : Promise.resolve(false);
+      },
+      previous: () => {
+        const s = stateRef.current;
+        if (!s) return Promise.resolve(false);
+        const start = previousGroupStart(s.window, s.window.findIndex((w) => w.idx === s.position));
+        return start == null ? Promise.resolve(false) : goTo(s.window[start].idx);
+      },
       /** Jumps without marking anything known: skipping is not reading. */
       jumpToSection: async (sectionIdx: number) => {
         const s = stateRef.current;
@@ -232,7 +237,7 @@ export function useReader(bookId: number) {
         deselect();
       },
     }),
-    [state, missing, selected, selectedToken, hint, gain, select, deselect, goTo, setStatus, show],
+    [state, missing, selected, selectedToken, hint, select, deselect, goTo, setStatus, show],
   );
 }
 
