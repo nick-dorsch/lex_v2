@@ -1,0 +1,86 @@
+import type { SqlDriver } from './driver';
+
+/** Ordered migrations; index + 1 is the resulting PRAGMA user_version. */
+const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE sources (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    config TEXT NOT NULL,          -- JSON, never contains secrets (those live in secure storage)
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE books (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER REFERENCES sources(id) ON DELETE SET NULL,
+    source_key TEXT,
+    title TEXT NOT NULL,
+    author TEXT,
+    language TEXT NOT NULL,
+    cover_path TEXT,
+    sentence_count INTEGER NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,   -- index of the sentence being read
+    imported_at TEXT NOT NULL,
+    opened_at TEXT,
+    UNIQUE (source_id, source_key)
+  );
+
+  CREATE TABLE sections (
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    idx INTEGER NOT NULL,
+    title TEXT,
+    first_sentence INTEGER NOT NULL,
+    sentence_count INTEGER NOT NULL,
+    PRIMARY KEY (book_id, idx)
+  ) WITHOUT ROWID;
+
+  CREATE TABLE sentences (
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    idx INTEGER NOT NULL,                  -- position within the whole book
+    section_idx INTEGER NOT NULL,
+    paragraph_start INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (book_id, idx)
+  ) WITHOUT ROWID;
+
+  -- Vocabulary is keyed by normalised surface form; there are no lemmas.
+  CREATE TABLE words (
+    language TEXT NOT NULL,
+    word TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('seen', 'learning', 'known')),
+    seen_count INTEGER NOT NULL DEFAULT 1,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    learning_at TEXT,
+    known_at TEXT,
+    PRIMARY KEY (language, word)
+  ) WITHOUT ROWID;
+  CREATE INDEX words_by_status ON words (language, status);
+
+  CREATE TABLE hints (
+    key TEXT PRIMARY KEY,
+    language TEXT NOT NULL,
+    word TEXT NOT NULL,
+    model TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  ) WITHOUT ROWID;
+
+  CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  ) WITHOUT ROWID;
+  `,
+];
+
+export async function migrate(db: SqlDriver): Promise<void> {
+  await db.exec('PRAGMA foreign_keys = ON');
+  const row = await db.get<{ user_version: number }>('PRAGMA user_version');
+  for (let v = row?.user_version ?? 0; v < MIGRATIONS.length; v++) {
+    await db.transaction(async () => {
+      await db.exec(MIGRATIONS[v]);
+      await db.exec(`PRAGMA user_version = ${v + 1}`);
+    });
+  }
+}

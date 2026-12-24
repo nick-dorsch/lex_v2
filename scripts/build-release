@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Builds a standalone, signed APK for a phone and optionally installs it.
+#   build-release [--install]
+# The signing key lives outside the repo in ~/.config/lex-android/. Keep a backup of that
+# folder: Android only lets an update replace the app (and keep its data) if the key matches.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+KEYS="$HOME/.config/lex-android"
+KEYSTORE="$KEYS/release.keystore"
+PASSFILE="$KEYS/keystore.pass"
+if [ ! -f "$KEYSTORE" ]; then
+  mkdir -p "$KEYS" && chmod 700 "$KEYS"
+  (umask 077; head -c 24 /dev/urandom | base64 | tr -d '/+=' > "$PASSFILE")
+  keytool -genkeypair -keystore "$KEYSTORE" -storepass:file "$PASSFILE" -alias lex \
+    -keyalg RSA -keysize 4096 -validity 20000 -dname "CN=Lex" >/dev/null
+  echo "created signing key in $KEYS (back this folder up)"
+fi
+
+npx expo prebuild --platform android --no-install
+(cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --console=plain -q)
+
+# Gradle signs release builds with the template's debug key; replace that with ours.
+OUT=build/lex-release.apk
+mkdir -p build
+cp android/app/build/outputs/apk/release/app-release.apk "$OUT"
+BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+"$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias lex --ks-pass "file:$PASSFILE" "$OUT"
+rm -f "$OUT.idsig"
+echo "built $OUT ($(du -h "$OUT" | cut -f1))"
+
+if [ "${1:-}" = "--install" ]; then
+  device="$(adb devices | awk 'NR>1 && $2=="device" && $1 !~ /^emulator-/ {print $1; exit}')"
+  [ -n "$device" ] || { echo "no phone connected over USB with debugging allowed" >&2; exit 1; }
+  adb -s "$device" install -r "$OUT"
+fi
