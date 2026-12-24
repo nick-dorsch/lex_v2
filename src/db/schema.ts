@@ -72,6 +72,29 @@ const MIGRATIONS: string[] = [
     value TEXT NOT NULL
   ) WITHOUT ROWID;
   `,
+  `
+  -- Revision: each learning word is a card, scheduled by when it was last revised.
+  ALTER TABLE words ADD COLUMN review_due_at TEXT;                        -- null until first revised
+  ALTER TABLE words ADD COLUMN review_interval REAL NOT NULL DEFAULT 0;   -- days; 0 while (re)learning
+  ALTER TABLE words ADD COLUMN review_ease REAL NOT NULL DEFAULT 2.5;
+  ALTER TABLE words ADD COLUMN review_count INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE words ADD COLUMN review_lapses INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE words ADD COLUMN review_started_at TEXT;                    -- first revision, for the daily limit on new cards
+  ALTER TABLE words ADD COLUMN reviewed_at TEXT;
+
+  -- How often each word occurs in each imported book, and where it first does: cards are
+  -- ordered by this, and take their example sentence from it.
+  ALTER TABLE books ADD COLUMN words_indexed INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE book_words (
+    language TEXT NOT NULL,
+    word TEXT NOT NULL,
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    count INTEGER NOT NULL,
+    first_sentence INTEGER NOT NULL,
+    PRIMARY KEY (language, word, book_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX book_words_by_book ON book_words (book_id);
+  `,
 ];
 
 export async function migrate(db: SqlDriver): Promise<void> {

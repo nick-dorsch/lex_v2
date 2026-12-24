@@ -4,38 +4,43 @@ import * as store from '@/db/store';
 
 import { getDb } from './db';
 
-/** Sizes the reading text can be set to, as multiples of the default. */
-export const FONT_SCALES = [0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5];
-export const DEFAULT_FONT_SCALE = 1;
-
-const FONT_SCALE_KEY = 'reader.fontScale';
-
-let fontScale = DEFAULT_FONT_SCALE;
-const listeners = new Set<() => void>();
-
-function publish(value: number) {
-  fontScale = value;
-  for (const listener of listeners) listener();
-}
-
-/** Reads saved preferences into memory. Until it has, the defaults apply. */
-export async function loadPreferences(): Promise<void> {
-  const saved = Number(await store.getSetting(await getDb(), FONT_SCALE_KEY));
-  if (FONT_SCALES.includes(saved)) publish(saved);
-}
-
-export async function setFontScale(value: number): Promise<void> {
-  publish(value);
-  await store.setSetting(await getDb(), FONT_SCALE_KEY, String(value));
+/** A number chosen from a fixed list, kept in memory for rendering and saved in the store. */
+function preference(key: string, choices: number[], fallback: number) {
+  let value = fallback;
+  const listeners = new Set<() => void>();
+  const publish = (next: number) => {
+    value = next;
+    for (const listener of listeners) listener();
+  };
+  return {
+    choices,
+    fallback,
+    async load() {
+      const saved = await store.getSetting(await getDb(), key);
+      // Number(null) is 0, which may well be one of the choices.
+      if (saved != null && choices.includes(Number(saved))) publish(Number(saved));
+    },
+    async set(next: number) {
+      publish(next);
+      await store.setSetting(await getDb(), key, String(next));
+    },
+    use: () =>
+      useSyncExternalStore(
+        (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        () => value,
+      ),
+  };
 }
 
 /** The size of the reading text, as a multiple of the default. */
-export function useFontScale(): number {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => fontScale,
-  );
+export const fontScale = preference('reader.fontScale', [0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5], 1);
+/** How many words not yet revised are added to revision each day. */
+export const newPerDay = preference('review.newPerDay', [0, 5, 10, 20, 30, 50, 100], 20);
+
+/** Reads saved preferences into memory. Until it has, the defaults apply. */
+export async function loadPreferences(): Promise<void> {
+  await Promise.all([fontScale.load(), newPerDay.load()]);
 }

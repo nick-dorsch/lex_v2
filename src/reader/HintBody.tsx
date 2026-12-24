@@ -1,6 +1,6 @@
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
-import type { DictionaryEntry } from '@/dictionary';
+import type { DictionaryEntry, DictionaryResult } from '@/dictionary';
 import { colors, fonts, space, type } from '@/theme';
 
 import type { HintState } from './useReader';
@@ -9,28 +9,9 @@ const MAX_SENSES = 6;
 
 /** Body of the word card: dictionary entry first, then the hint in context. */
 export function HintBody({ hint }: { hint: HintState }) {
-  const { dictionary } = hint;
   return (
     <>
-      {dictionary === undefined ? null : dictionary === null ? (
-        <Text style={styles.subtle}>
-          {hint.dictionaryInstalled ? 'No dictionary entry.' : 'Dictionary not installed. Add it from the library screen.'}
-        </Text>
-      ) : (
-        <View style={styles.entries}>
-          {dictionary.entries.map((entry, i) => (
-            <Entry key={`e${i}`} entry={entry} />
-          ))}
-          {dictionary.formOf.map((form, i) => (
-            <View key={`f${i}`} style={styles.form}>
-              <Text style={styles.description}>{form.descriptions.join('; ')}</Text>
-              {form.entries.map((entry, j) => (
-                <Entry key={j} entry={entry} />
-              ))}
-            </View>
-          ))}
-        </View>
-      )}
+      <DictionaryBody dictionary={hint.dictionary} installed={hint.dictionaryInstalled} />
 
       <View style={styles.divider} />
 
@@ -44,6 +25,29 @@ export function HintBody({ hint }: { hint: HintState }) {
       )}
       {hint.error && <Text style={[styles.subtle, hint.text ? { marginTop: space.sm } : null]}>{hint.error}</Text>}
     </>
+  );
+}
+
+/** A word's dictionary entries. `undefined` while looking up; `null` if there is nothing to show. */
+export function DictionaryBody({ dictionary, installed }: { dictionary: DictionaryResult | null | undefined; installed: boolean }) {
+  if (dictionary === undefined) return null;
+  if (dictionary === null) {
+    return <Text style={styles.subtle}>{installed ? 'No dictionary entry.' : 'Dictionary not installed. Add it from the library screen.'}</Text>;
+  }
+  return (
+    <View style={styles.entries}>
+      {dictionary.entries.map((entry, i) => (
+        <Entry key={`e${i}`} entry={entry} />
+      ))}
+      {dictionary.formOf.map((form, i) => (
+        <View key={`f${i}`} style={styles.form}>
+          <Text style={styles.description}>{form.descriptions.join('; ')}</Text>
+          {form.entries.map((entry, j) => (
+            <Entry key={j} entry={entry} />
+          ))}
+        </View>
+      ))}
+    </View>
   );
 }
 

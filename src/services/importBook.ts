@@ -3,6 +3,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { baseLanguage, LANGUAGES } from '@/core/language';
 import { insertBook } from '@/db/store';
 import { parseEpub, segmentBook } from '@/epub';
+import { indexBooks } from '@/review/store';
 import type { RemoteBook } from '@/sources';
 
 import { getDb } from './db';
@@ -45,7 +46,8 @@ export async function importBook(
       coverPath = cover.uri;
     }
 
-    return await insertBook(await getDb(), {
+    const db = await getDb();
+    const id = await insertBook(db, {
       sourceId: configured.id,
       sourceKey: remote.key,
       title: parsed.title ?? remote.title,
@@ -54,6 +56,9 @@ export async function importBook(
       coverPath,
       sections: segmented.sections,
     });
+    // Revision orders words by how often they occur in the books.
+    await indexBooks(db);
+    return id;
   } finally {
     if (download.exists) download.delete();
   }

@@ -1,11 +1,14 @@
 import { Image } from 'expo-image';
-import { Settings as SettingsIcon } from 'lucide-react-native';
+import { ChevronRight, Layers, Settings as SettingsIcon } from 'lucide-react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { LEARNING_LANGUAGE } from '@/core/language';
 import { listBooks, type Book } from '@/db/store';
+import { getReviewCounts } from '@/review/store';
+import { newPerDay } from '@/services/preferences';
 import { getDb } from '@/services/db';
 import { dictionaryKey, installDictionary, isDictionaryInstalled } from '@/services/dictionary';
 import { importBook, type ImportStage } from '@/services/importBook';
@@ -20,9 +23,6 @@ type Row =
   | { kind: 'local'; book: Book }
   | { kind: 'remote'; book: RemoteBook };
 
-/** v1 has one learning language; this becomes a setting when a second is added. */
-const LEARNING_LANGUAGE = 'es';
-
 const STAGE_LABEL: Record<ImportStage, string> = { downloading: 'Downloading…', reading: 'Reading book…', saving: 'Saving…' };
 
 export default function Library() {
@@ -31,6 +31,8 @@ export default function Library() {
   const [source, setSource] = useState<ConfiguredSource | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState<{ due: number; fresh: number } | null>(null);
+  const newCards = newPerDay.use();
   const [importing, setImporting] = useState<{ key: string; stage: ImportStage } | null>(null);
   const [dictionary, setDictionary] = useState<'installed' | 'missing' | 'downloading'>(() =>
     isDictionaryInstalled(LEARNING_LANGUAGE) ? 'installed' : 'missing',
@@ -52,7 +54,9 @@ export default function Library() {
   const refresh = useCallback(async () => {
     setError(null);
     try {
-      setBooks(await listBooks(await getDb()));
+      const db = await getDb();
+      setBooks(await listBooks(db));
+      setRevision(await getReviewCounts(db, LEARNING_LANGUAGE, { now: new Date(), dayStart: startOfDay(), newPerDay: newCards }));
       const configured = await loadSource();
       setSource(configured);
       setRemote(configured ? await configured.source.list() : []);
@@ -61,7 +65,7 @@ export default function Library() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [newCards]);
 
   useFocusEffect(
     useCallback(() => {
@@ -109,6 +113,18 @@ export default function Library() {
           <Text style={[type.muted, { flex: 1 }]}>Download the Spanish dictionary to see definitions when you tap a word.</Text>
           <Button label={dictionary === 'downloading' ? 'Downloading' : 'Download'} variant="secondary" busy={dictionary === 'downloading'} onPress={downloadDictionary} />
         </View>
+      )}
+      {revision && revision.due + revision.fresh > 0 && (
+        <Pressable onPress={() => router.push('/review')} android_ripple={{ color: 'rgba(255,255,255,0.08)' }} style={styles.revise}>
+          <Layers size={22} color={colors.goldSoft} strokeWidth={1.75} />
+          <View style={{ flex: 1 }}>
+            <Text style={type.body}>Revise</Text>
+            <Text style={type.muted}>
+              {[revision.due && `${revision.due} due`, revision.fresh && `${revision.fresh} new`].filter(Boolean).join(' · ')}
+            </Text>
+          </View>
+          <ChevronRight size={20} color={colors.textSubtle} />
+        </Pressable>
       )}
       {loading ? (
         <ActivityIndicator style={{ flex: 1 }} color={colors.gold} />
@@ -177,6 +193,12 @@ export default function Library() {
   );
 }
 
+function startOfDay(): Date {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
 function BookRow({
   title,
   author,
@@ -216,6 +238,18 @@ function BookRow({
 }
 
 const styles = StyleSheet.create({
+  revise: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.lg,
+    marginHorizontal: space.lg,
+    marginBottom: space.md,
+    padding: space.lg,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
   screen: { flex: 1, backgroundColor: colors.bg },
   header: {
     flexDirection: 'row',

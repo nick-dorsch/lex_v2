@@ -188,7 +188,10 @@ export async function setWordStatus(db: SqlDriver, language: string, word: strin
   await db.run(
     `INSERT INTO words (language, word, status, first_seen_at, last_seen_at${stamp ? `, ${stamp}` : ''})
      VALUES (?, ?, ?, ?, ?${stamp ? ', ?' : ''})
-     ON CONFLICT (language, word) DO UPDATE SET status = excluded.status${stamp ? `, ${stamp} = excluded.${stamp}` : ''}`,
+     ON CONFLICT (language, word) DO UPDATE SET status = excluded.status${stamp ? `, ${stamp} = excluded.${stamp}` : ''}${
+       // A word that is known leaves revision; if it is forgotten later it starts again as a new card.
+       status === 'known' ? ', review_due_at = NULL, review_interval = 0' : ''
+     }`,
     stamp ? [language, word, status, t, t, t] : [language, word, status, t, t],
   );
 }

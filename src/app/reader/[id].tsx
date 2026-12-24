@@ -9,7 +9,7 @@ import { SectionPicker } from '@/reader/SectionPicker';
 import { ProgressLine, SentenceTokens } from '@/reader/components';
 import { NEIGHBOURS, useReader, type ReaderGroup } from '@/reader/useReader';
 import { WordCard } from '@/reader/WordCard';
-import { useFontScale } from '@/services/preferences';
+import { fontScale as fontScalePreference } from '@/services/preferences';
 import { colors, fonts, space, type } from '@/theme';
 import { IconButton } from '@/ui/controls';
 
@@ -32,7 +32,7 @@ export default function Reader() {
   const reader = useReader(Number(id));
   const { state, hint, selectedToken } = reader;
   const [choosingSection, setChoosingSection] = useState(false);
-  const textScale = useFontScale();
+  const textScale = fontScalePreference.use();
   const [pageHeight, setPageHeight] = useState(0);
   /** Full-size height of each group on the page, by its first sentence. */
   const [heights, setHeights] = useState<Record<number, number>>({});

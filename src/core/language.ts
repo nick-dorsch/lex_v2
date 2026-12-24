@@ -20,6 +20,9 @@ export const LANGUAGES: Record<string, LanguageConfig> = {
   },
 };
 
+/** v1 has one learning language; this becomes a setting when a second is added. */
+export const LEARNING_LANGUAGE = 'es';
+
 /** The language definitions and hints are written in. */
 export const NATIVE_LANGUAGE = { code: 'en', name: 'English' };
 

@@ -1,4 +1,4 @@
-import { ChevronRight, Cloud, Type, type LucideIcon } from 'lucide-react-native';
+import { ChevronRight, Cloud, Layers, Type, type LucideIcon } from 'lucide-react-native';
 import { router, type Href } from 'expo-router';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -11,6 +11,7 @@ export default function Settings() {
       <View style={styles.menu}>
         <Row icon={Cloud} title="Connection" detail="Book storage and the key for hints" href="/settings/connection" />
         <Row icon={Type} title="Appearance" detail="Size of the reading text" href="/settings/appearance" />
+        <Row icon={Layers} title="Revision" detail="New words each day, export to Anki" href="/settings/revision" />
       </View>
 
       <Divider />
