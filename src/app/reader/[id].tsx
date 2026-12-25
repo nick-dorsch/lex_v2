@@ -27,8 +27,9 @@ const BACK_FADE = 0.82;
 const FOCUS_GAP = 30;
 const BACK_GAP = 18;
 const PAGE_MARGIN = 24;
-/** A chapter heading is set larger than the text under it. */
+/** A section's opening short enough to be a heading is set larger than the text under it. */
 const HEADING_SCALE = 1.3;
+const HEADING_CHARS = 60;
 /** The dictionary note sits this far under the sentence, and always has at least this much room. */
 const NOTE_GAP = 14;
 const NOTE_MIN = 130;
@@ -171,7 +172,7 @@ export default function Reader() {
                     statuses={state.statuses}
                     selected={group.offset === 0 ? reader.selected : null}
                     onSelect={reader.select}
-                    scale={fontScale(group.chars) * textScale * (group.heading ? HEADING_SCALE : 1)}
+                    scale={fontScale(group.chars) * textScale * (group.heading && group.chars <= HEADING_CHARS ? HEADING_SCALE : 1)}
                     heading={group.heading}
                   />
                 ))}

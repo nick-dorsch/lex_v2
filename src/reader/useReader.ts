@@ -28,7 +28,7 @@ export interface ReaderState {
   sections: store.Section[];
   /** A name for every section, by index. */
   labels: string[];
-  /** Where each chapter heading set in the text ends: the index of the first sentence after it. */
+  /** Where each section's opening (its heading, else its first sentence) ends: the index of the sentence after it. */
   headingEnds: ReadonlySet<number>;
   position: number;
   section: store.Section;
@@ -62,7 +62,7 @@ export interface ReaderGroup {
   sentences: store.Sentence[];
   /** The section it belongs to. A group never spans two. */
   section: number;
-  /** Whether this is the chapter's heading, which stands alone at its start. */
+  /** Whether this opens a section: usually the chapter's heading. It stands alone, in bold. */
   heading: boolean;
   tokens: ReaderToken[];
   /** The tokens split into paragraphs, each with the index of its first token in `tokens`. */
@@ -175,8 +175,8 @@ export function useReader(bookId: number) {
       const labels = sections.map((s) => sectionLabel(s, openings.get(s.idx)));
       const headingEnds = new Set<number>();
       for (const s of sections) {
-        const length = headingLength(s, openings.get(s.idx));
-        if (length > 0) headingEnds.add(s.firstSentence + length);
+        // A section with no heading of its own still opens with its first sentence set apart.
+        headingEnds.add(s.firstSentence + (headingLength(s, openings.get(s.idx)) || 1));
       }
       await show({ book, sections, labels, headingEnds }, Math.min(book.position, book.sentenceCount - 1), 0);
     })();
