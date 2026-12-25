@@ -11,7 +11,7 @@ import { getAnthropicKey } from '@/services/secrets';
 import { tokenize, type Token } from '@/text';
 
 import { GROUP_MAX, groupSize, previousGroupStart } from './grouping';
-import { sectionLabel } from './sectionLabel';
+import { headingLength, sectionLabel } from './sectionLabel';
 
 
 export interface HintState {
@@ -28,6 +28,8 @@ export interface ReaderState {
   sections: store.Section[];
   /** A name for every section, by index. */
   labels: string[];
+  /** Where each chapter heading set in the text ends: the index of the first sentence after it. */
+  headingEnds: ReadonlySet<number>;
   position: number;
   section: store.Section;
   /** Sentences loaded around the position: enough to group, go back, and give hints context. */
@@ -58,6 +60,10 @@ export interface ReaderGroup {
   /** Groups from the one being read: negative before it, positive after. */
   offset: number;
   sentences: store.Sentence[];
+  /** The section it belongs to. A group never spans two. */
+  section: number;
+  /** Whether this is the chapter's heading, which stands alone at its start. */
+  heading: boolean;
   tokens: ReaderToken[];
   /** The tokens split into paragraphs, each with the index of its first token in `tokens`. */
   blocks: { offset: number; tokens: ReaderToken[] }[];
@@ -74,7 +80,7 @@ const REACH = (NEIGHBOURS + 1) * GROUP_MAX;
 /** Added to the slot on a jump, to put it out of reach of everything on the page. */
 const JUMP = 10;
 
-function buildGroup(sentences: store.Sentence[], offset: number): ReaderGroup {
+function buildGroup(sentences: store.Sentence[], offset: number, heading: boolean): ReaderGroup {
   const tokens: ReaderToken[] = [];
   const blocks: ReaderGroup['blocks'] = [];
   let shift = 0;
@@ -87,7 +93,7 @@ function buildGroup(sentences: store.Sentence[], offset: number): ReaderGroup {
     }
     shift += sentence.text.length + 1;
   });
-  return { start: sentences[0].idx, offset, sentences, tokens, blocks, chars: shift };
+  return { start: sentences[0].idx, offset, sentences, section: sentences[0].sectionIdx, heading, tokens, blocks, chars: shift };
 }
 
 const wordsOf = (tokens: Token[]) => tokens.flatMap((t) => (t.normalized ? [t.normalized] : []));
@@ -101,20 +107,26 @@ export function useReader(bookId: number) {
   const stateRef = useRef<ReaderState | null>(null);
   stateRef.current = state;
 
-  const show = useCallback(async (book: store.Book, sections: store.Section[], labels: string[], position: number, slot: number) => {
+  const show = useCallback(async (of: Pick<ReaderState, 'book' | 'sections' | 'labels' | 'headingEnds'>, position: number, slot: number) => {
+    const { book, sections, labels, headingEnds } = of;
     const db = await getDb();
     const window = await store.getSentences(db, book.id, position - REACH, position + REACH + 1);
     const at = window.findIndex((s) => s.idx === position);
     if (at < 0) return setMissing(true);
-    const groupAt = (start: number, offset: number) => buildGroup(window.slice(start, start + groupSize(window, start)), offset);
+    const groupAt = (start: number, offset: number) => {
+      const sentences = window.slice(start, start + groupSize(window, start, headingEnds));
+      const section = sections[sentences[0].sectionIdx];
+      const heading = sentences[0].idx === section.firstSentence && headingEnds.has(sentences[0].idx + sentences.length);
+      return buildGroup(sentences, offset, heading);
+    };
     const groups = [groupAt(at, 0)];
     for (let offset = 1, start = at; offset <= NEIGHBOURS; offset++) {
-      start += groupSize(window, start);
+      start += groupSize(window, start, headingEnds);
       if (start >= window.length) break;
       groups.push(groupAt(start, offset));
     }
     for (let offset = -1, start = at; offset >= -NEIGHBOURS; offset--) {
-      const before = previousGroupStart(window, start);
+      const before = previousGroupStart(window, start, headingEnds);
       if (before == null) break;
       start = before;
       groups.unshift(groupAt(start, offset));
@@ -132,6 +144,7 @@ export function useReader(bookId: number) {
       book,
       sections,
       labels,
+      headingEnds,
       position,
       section: sections[window[at].sectionIdx],
       window,
@@ -151,7 +164,12 @@ export function useReader(bookId: number) {
       if (!book) return setMissing(true);
       const [sections, openings] = await Promise.all([store.getSections(db, bookId), store.getSectionOpenings(db, bookId)]);
       const labels = sections.map((s) => sectionLabel(s, openings.get(s.idx)));
-      await show(book, sections, labels, Math.min(book.position, book.sentenceCount - 1), 0);
+      const headingEnds = new Set<number>();
+      for (const s of sections) {
+        const length = headingLength(s, openings.get(s.idx));
+        if (length > 0) headingEnds.add(s.firstSentence + length);
+      }
+      await show({ book, sections, labels, headingEnds }, Math.min(book.position, book.sentenceCount - 1), 0);
     })();
     return () => abort.current?.abort();
   }, [bookId, show]);
@@ -171,7 +189,7 @@ export function useReader(bookId: number) {
       const db = await getDb();
       if (target > s.position) await store.promoteSeenToKnown(db, s.book.language, wordsOf(s.tokens));
       await store.setPosition(db, s.book.id, target);
-      await show(s.book, s.sections, s.labels, target, s.slot + step);
+      await show(s, target, s.slot + step);
       return true;
     },
     [deselect, show],
@@ -269,7 +287,7 @@ export function useReader(bookId: number) {
       previous: () => {
         const s = stateRef.current;
         if (!s) return Promise.resolve(false);
-        const start = previousGroupStart(s.window, s.window.findIndex((w) => w.idx === s.position));
+        const start = previousGroupStart(s.window, s.window.findIndex((w) => w.idx === s.position), s.headingEnds);
         return start == null ? Promise.resolve(false) : goTo(s.window[start].idx, -1);
       },
       /** Jumps without marking anything known: skipping is not reading. */
@@ -279,7 +297,7 @@ export function useReader(bookId: number) {
         if (!s || !section) return;
         deselect();
         await store.setPosition(await getDb(), s.book.id, section.firstSentence);
-        await show(s.book, s.sections, s.labels, section.firstSentence, s.slot + JUMP);
+        await show(s, section.firstSentence, s.slot + JUMP);
       },
       markSelected: async (status: store.WordStatus) => {
         if (selectedToken?.normalized) await setStatus(selectedToken.normalized, status);

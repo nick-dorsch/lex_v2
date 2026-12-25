@@ -29,3 +29,14 @@ describe('previousGroupStart', () => {
     expect(previousGroupStart(s, 0)).toBeNull();
   });
 });
+
+describe('breaks', () => {
+  it('keeps a heading apart from the text under it', () => {
+    const s = book(['Promesas', '—¿Sí?', '—No.', long]);
+    const breaks = new Set([1]);
+    expect(groupSize(s, 0, breaks)).toBe(1);
+    expect(groupSize(s, 1, breaks)).toBe(2);
+    expect(previousGroupStart(s, 1, breaks)).toBe(0);
+    expect(previousGroupStart(s, 3, breaks)).toBe(1);
+  });
+});

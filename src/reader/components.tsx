@@ -20,6 +20,7 @@ export function SentenceTokens({
   onSelect,
   scale = 1,
   indexOffset = 0,
+  heading = false,
 }: {
   tokens: Token[];
   statuses: Map<string, WordStatus>;
@@ -29,8 +30,11 @@ export function SentenceTokens({
   scale?: number;
   /** Added to a token's index here to give the index reported and compared with `selected`. */
   indexOffset?: number;
+  /** A chapter heading: set in the bold face. */
+  heading?: boolean;
 }) {
-  const text = scale === 1 ? type.sentence : { ...type.sentence, fontSize: type.sentence.fontSize * scale, lineHeight: type.sentence.lineHeight * scale };
+  const sized = scale === 1 ? type.sentence : { ...type.sentence, fontSize: type.sentence.fontSize * scale, lineHeight: type.sentence.lineHeight * scale };
+  const text = heading ? { ...sized, fontFamily: fonts.bold } : sized;
   // Tokens with no space between them (a word and its comma, "—¡Un") wrap as one unit, so a
   // line never starts with stray punctuation.
   const clusters: number[][] = [];

@@ -26,6 +26,8 @@ const BACK_FADE = 0.82;
 const FOCUS_GAP = 30;
 const BACK_GAP = 18;
 const PAGE_MARGIN = 24;
+/** A chapter heading is set larger than the text under it. */
+const HEADING_SCALE = 1.3;
 
 export default function Reader() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -159,7 +161,8 @@ export default function Reader() {
                     statuses={state.statuses}
                     selected={group.offset === 0 ? reader.selected : null}
                     onSelect={reader.select}
-                    scale={fontScale(group.chars) * textScale}
+                    scale={fontScale(group.chars) * textScale * (group.heading ? HEADING_SCALE : 1)}
+                    heading={group.heading}
                   />
                 ))}
               </Animated.View>
@@ -214,7 +217,9 @@ const fontScale = (chars: number) => (chars > 700 ? 0.62 : chars > 450 ? 0.74 : 
 /**
  * Where group `n` sits for each place the page can be near it: centred and full size when the
  * page rests on it, small and dim above or below when another group has the focus, fainter the
- * further away it is, and gone at the far end. Groups are laid out at full size and scaled, never re-set in smaller type, so
+ * further away it is, and gone at the far end. Nothing shows across a chapter break: the last
+ * sentence of a chapter has an empty page under it, and the next chapter's heading appears only
+ * when swiped to, with the chapter before it gone. Groups are laid out at full size and scaled, never re-set in smaller type, so
  * their lines do not re-wrap as they change size.
  */
 function placement(
@@ -245,7 +250,12 @@ function placement(
   const along = (value: (away: number) => number) =>
     page.interpolate({ inputRange: steps.map((d) => at + d), outputRange: steps.map(value), extrapolate: 'clamp' });
   return {
-    opacity: along((d) => (d === 0 ? 1 : Math.abs(d) >= NEIGHBOURS ? 0 : BACK_OPACITY * BACK_FADE ** (Math.abs(d) - 1))),
+    opacity: along((d) => {
+      if (d === 0) return 1;
+      const focus = groups[n + d];
+      if (Math.abs(d) >= NEIGHBOURS || (focus && focus.section !== groups[n].section)) return 0;
+      return BACK_OPACITY * BACK_FADE ** (Math.abs(d) - 1);
+    }),
     transform: [{ translateY: along((d) => centre(n + d) - own / 2) }, { scale: along((d) => (d === 0 ? fit(n) : small)) }],
   };
 }
