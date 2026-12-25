@@ -6,9 +6,10 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { SectionPicker } from '@/reader/SectionPicker';
-import { ProgressLine, SentenceTokens } from '@/reader/components';
+import { ProgressLine, SentenceTokens, StatusButtons } from '@/reader/components';
 import { NEIGHBOURS, useReader, type ReaderGroup } from '@/reader/useReader';
 import { WordCard } from '@/reader/WordCard';
+import { WordNote } from '@/reader/WordNote';
 import { fontScale as fontScalePreference } from '@/services/preferences';
 import { colors, fonts, space, type } from '@/theme';
 import { IconButton } from '@/ui/controls';
@@ -28,6 +29,10 @@ const BACK_GAP = 18;
 const PAGE_MARGIN = 24;
 /** A chapter heading is set larger than the text under it. */
 const HEADING_SCALE = 1.3;
+/** The dictionary note sits this far under the sentence, and always has at least this much room. */
+const NOTE_GAP = 14;
+const NOTE_MIN = 130;
+const BUTTONS_HEIGHT = 84;
 
 export default function Reader() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -115,6 +120,11 @@ export default function Reader() {
 
   const { book, section } = state;
   const selectedStatus = selectedToken?.normalized ? state.statuses.get(selectedToken.normalized) : undefined;
+  // The foot of the sentence being read, which the dictionary note hangs under.
+  const focused = state.groups.find((g) => g.offset === 0);
+  const focusedHeight = (focused && heights[focused.start]) || 0;
+  const foot = pageHeight / 2 + Math.min(focusedHeight, pageHeight - 2 * PAGE_MARGIN) / 2;
+  const noteTop = Math.max(PAGE_MARGIN, Math.min(foot + NOTE_GAP, pageHeight - BUTTONS_HEIGHT - NOTE_MIN));
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -137,7 +147,7 @@ export default function Reader() {
 
       <View style={styles.page}>
         <GestureDetector gesture={swipe}>
-          <View style={styles.groups} onLayout={(e) => setPageHeight(e.nativeEvent.layout.height)}>
+          <Pressable style={styles.groups} onPress={reader.deselect} onLayout={(e) => setPageHeight(e.nativeEvent.layout.height)}>
             {state.groups.map((group, n) => (
               <Animated.View
                 key={group.start}
@@ -167,9 +177,25 @@ export default function Reader() {
                 ))}
               </Animated.View>
             ))}
-          </View>
+          </Pressable>
         </GestureDetector>
-        {selectedToken && hint && (
+        {selectedToken && hint && !reader.expanded && (
+          <>
+            <WordNote
+              key={reader.selected}
+              word={selectedToken.text}
+              hint={hint}
+              top={noteTop}
+              maxHeight={pageHeight - BUTTONS_HEIGHT - noteTop}
+              onOpen={reader.expand}
+              onClose={reader.deselect}
+            />
+            <View style={styles.buttons}>
+              <StatusButtons status={selectedStatus} onLearning={() => reader.markSelected('learning')} onKnown={() => reader.markSelected('known')} />
+            </View>
+          </>
+        )}
+        {selectedToken && hint && reader.expanded && (
           <WordCard
             key={reader.selected}
             word={selectedToken.text}
@@ -298,6 +324,8 @@ const styles = StyleSheet.create({
   groups: { flex: 1, overflow: 'hidden' },
   // Scaled about the left edge of the text, so dimmed sentences keep the same left margin.
   group: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: space.xl, gap: space.lg, transformOrigin: [space.xl, '50%', 0] },
+  // Where the full card has them: its margin and its footer's padding in from the edges.
+  buttons: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: space.md * 2, paddingBottom: space.md * 2, paddingTop: space.md, backgroundColor: colors.bg },
   footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md },
   section: { flexShrink: 1, fontFamily: fonts.regular, fontSize: 13, color: colors.textMuted },
 });

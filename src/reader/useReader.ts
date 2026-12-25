@@ -103,6 +103,15 @@ export function useReader(bookId: number) {
   const [missing, setMissing] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const [hint, setHint] = useState<HintState | null>(null);
+  /** Whether the selected word has its full card open, and not just the dictionary note. */
+  const [expanded, setExpanded] = useState(false);
+  /** The selected word's dictionary lookup, for the hint to build on. */
+  const lookedUp = useRef<{
+    index: number;
+    controller: AbortController;
+    found: Promise<{ dictionary: DictionaryResult | null; installed: boolean }>;
+    asked?: boolean;
+  } | null>(null);
   const abort = useRef<AbortController | null>(null);
   const stateRef = useRef<ReaderState | null>(null);
   stateRef.current = state;
@@ -176,7 +185,9 @@ export function useReader(bookId: number) {
 
   const deselect = useCallback(() => {
     abort.current?.abort();
+    lookedUp.current = null;
     setSelected(null);
+    setExpanded(false);
     setHint(null);
   }, []);
 
@@ -204,7 +215,10 @@ export function useReader(bookId: number) {
     setState((prev) => prev && { ...prev, counts, statuses: new Map(prev.statuses).set(word, status) });
   }, []);
 
-  /** Tapping a word asks for help with it, which makes it a word being learned. */
+  /**
+   * Tapping a word asks for help with it, which makes it a word being learned. Only the
+   * dictionary is consulted: the hint in context waits until it is asked for with `expand`.
+   */
   const select = useCallback(
     async (index: number) => {
       const s = stateRef.current;
@@ -213,59 +227,79 @@ export function useReader(bookId: number) {
       abort.current?.abort();
       const controller = new AbortController();
       abort.current = controller;
-      const live = () => !controller.signal.aborted;
 
       setSelected(index);
-      setHint({ dictionary: undefined, dictionaryInstalled: true, text: '', loading: true, error: null });
+      setExpanded(false);
+      setHint({ dictionary: undefined, dictionaryInstalled: true, text: '', loading: false, error: null });
       if (s.statuses.get(token.normalized) !== 'learning') setStatus(token.normalized, 'learning');
 
-      const dictionaryDb = await getDictionary(s.book.language).catch(() => null);
-      const dictionary = dictionaryDb ? await lookup(dictionaryDb, token.text).catch(() => null) : null;
-      if (!live()) return;
-      setHint((h) => h && { ...h, dictionary, dictionaryInstalled: dictionaryDb != null });
-
-      const sentence = s.shown[token.sentence];
-      const request: HintRequest = {
-        word: token.text,
-        sentence: sentence.text,
-        previousSentence: s.window.find((w) => w.idx === sentence.idx - 1)?.text,
-        nextSentence: s.window.find((w) => w.idx === sentence.idx + 1)?.text,
-        bookTitle: s.book.title,
-        bookAuthor: s.book.author,
-        language: LANGUAGES[s.book.language] ?? { code: s.book.language, name: s.book.language },
-        nativeLanguage: NATIVE_LANGUAGE,
-        dictionaryGlosses: dictionary ? glosses(dictionary) : undefined,
-      };
-      const db = await getDb();
-      const key = hintCacheKey(request, DEFAULT_HINT_MODEL);
-      const cached = await store.getCachedHint(db, key);
-      if (!live()) return;
-      if (cached) return setHint((h) => h && { ...h, text: cached, loading: false });
-
-      const apiKey = await getAnthropicKey();
-      if (!live()) return;
-      if (!apiKey) {
-        return setHint((h) => h && { ...h, loading: false, error: 'Add your Anthropic API key in Settings to get hints in context.' });
-      }
-      try {
-        const result = await streamHint(request, {
-          apiKey,
-          fetch: streamingFetch,
-          signal: controller.signal,
-          onText: (delta) => live() && setHint((h) => h && { ...h, text: h.text + delta }),
-        });
-        if (result.complete) {
-          await store.putCachedHint(db, { key, language: s.book.language, word: token.normalized, model: DEFAULT_HINT_MODEL, text: result.text });
-        }
-        if (live()) setHint((h) => h && { ...h, text: result.text, loading: false });
-      } catch (e) {
-        if (!live() || (e instanceof HintError && e.code === 'aborted')) return;
-        const message = e instanceof HintError ? e.message : 'Could not get a hint.';
-        setHint((h) => h && { ...h, loading: false, error: message });
-      }
+      const found = (async () => {
+        const dictionaryDb = await getDictionary(s.book.language).catch(() => null);
+        const dictionary = dictionaryDb ? await lookup(dictionaryDb, token.text).catch(() => null) : null;
+        return { dictionary, installed: dictionaryDb != null };
+      })();
+      lookedUp.current = { index, controller, found };
+      const { dictionary, installed } = await found;
+      if (controller.signal.aborted) return;
+      setHint((h) => h && { ...h, dictionary, dictionaryInstalled: installed });
     },
     [setStatus],
   );
+
+  /** Opens the full card for the selected word and asks for its hint in context. */
+  const expand = useCallback(async () => {
+    const s = stateRef.current;
+    const current = lookedUp.current;
+    const token = current && s?.tokens[current.index];
+    if (!s || !current || !token?.normalized || current.asked) return;
+    current.asked = true;
+    const { controller } = current;
+    const live = () => !controller.signal.aborted;
+    if (!live()) return;
+    setExpanded(true);
+    setHint((h) => h && { ...h, loading: true });
+
+    const { dictionary } = await current.found;
+    const sentence = s.shown[token.sentence];
+    const request: HintRequest = {
+      word: token.text,
+      sentence: sentence.text,
+      previousSentence: s.window.find((w) => w.idx === sentence.idx - 1)?.text,
+      nextSentence: s.window.find((w) => w.idx === sentence.idx + 1)?.text,
+      bookTitle: s.book.title,
+      bookAuthor: s.book.author,
+      language: LANGUAGES[s.book.language] ?? { code: s.book.language, name: s.book.language },
+      nativeLanguage: NATIVE_LANGUAGE,
+      dictionaryGlosses: dictionary ? glosses(dictionary) : undefined,
+    };
+    const db = await getDb();
+    const key = hintCacheKey(request, DEFAULT_HINT_MODEL);
+    const cached = await store.getCachedHint(db, key);
+    if (!live()) return;
+    if (cached) return setHint((h) => h && { ...h, text: cached, loading: false });
+
+    const apiKey = await getAnthropicKey();
+    if (!live()) return;
+    if (!apiKey) {
+      return setHint((h) => h && { ...h, loading: false, error: 'Add your Anthropic API key in Settings to get hints in context.' });
+    }
+    try {
+      const result = await streamHint(request, {
+        apiKey,
+        fetch: streamingFetch,
+        signal: controller.signal,
+        onText: (delta) => live() && setHint((h) => h && { ...h, text: h.text + delta }),
+      });
+      if (result.complete) {
+        await store.putCachedHint(db, { key, language: s.book.language, word: token.normalized, model: DEFAULT_HINT_MODEL, text: result.text });
+      }
+      if (live()) setHint((h) => h && { ...h, text: result.text, loading: false });
+    } catch (e) {
+      if (!live() || (e instanceof HintError && e.code === 'aborted')) return;
+      const message = e instanceof HintError ? e.message : 'Could not get a hint.';
+      setHint((h) => h && { ...h, loading: false, error: message });
+    }
+  }, []);
 
   const selectedToken = state && selected != null ? state.tokens[selected] : null;
 
@@ -276,7 +310,9 @@ export function useReader(bookId: number) {
       selected,
       selectedToken,
       hint,
+      expanded,
       select,
+      expand,
       deselect,
       canNext: state != null && state.position + state.shown.length < state.book.sentenceCount,
       canPrevious: state != null && state.position > 0,
@@ -304,7 +340,7 @@ export function useReader(bookId: number) {
         deselect();
       },
     }),
-    [state, missing, selected, selectedToken, hint, select, deselect, goTo, setStatus, show],
+    [state, missing, selected, selectedToken, hint, expanded, select, expand, deselect, goTo, setStatus, show],
   );
 }
 
