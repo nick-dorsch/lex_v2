@@ -1,17 +1,27 @@
-import { ChevronRight, Cloud, Layers, Type, type LucideIcon } from 'lucide-react-native';
+import { ChevronRight, Cloud, CloudUpload, Layers, Type, type LucideIcon } from 'lucide-react-native';
 import { router, type Href } from 'expo-router';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { useBackupStatus } from '@/services/backup';
 import { colors, radius, space, type } from '@/theme';
 import { Divider, SettingsScreen } from '@/ui/SettingsScreen';
 
 export default function Settings() {
+  const backup = useBackupStatus();
   return (
     <SettingsScreen title="Settings">
       <View style={styles.menu}>
         <Row icon={Cloud} title="Connection" detail="Book storage and the key for hints" href="/settings/connection" />
         <Row icon={Type} title="Appearance" detail="Size of the reading text" href="/settings/appearance" />
         <Row icon={Layers} title="Revision" detail="New words each day, export to Anki" href="/settings/revision" />
+        <Row
+          icon={CloudUpload}
+          title="Backup"
+          detail={
+            backup?.foreign ? 'Paused: there is a backup to restore' : backup?.error ? 'The last backup failed' : 'Save your words and progress to your storage'
+          }
+          href="/settings/backup"
+        />
       </View>
 
       <Divider />

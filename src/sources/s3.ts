@@ -1,6 +1,7 @@
 import { XMLParser } from 'fast-xml-parser';
+import { strFromU8 } from 'fflate';
 
-import { encodePath, encodeQuery, presignQuery, signHeaders, type Signer } from './sigv4';
+import { encodePath, encodeQuery, presignQuery, sha256Hex, signHeaders, type Signer } from './sigv4';
 import {
   SourceError,
   type BookSource,
@@ -11,6 +12,8 @@ import {
 
 const PRESIGN_SECONDS = 60 * 60;
 const TIMEOUT_MS = 30_000;
+/** For requests that carry a whole file. */
+const TRANSFER_TIMEOUT_MS = 2 * 60_000;
 
 export interface S3SourceDeps {
   fetch?: typeof fetch;
@@ -84,6 +87,55 @@ export class S3Source implements BookSource {
     await this.listPage({ 'max-keys': '1' });
   }
 
+  async stat(key: string): Promise<{ etag: string } | null> {
+    const response = await this.object('HEAD', key);
+    if (response.status === 404) return null;
+    if (response.status !== 200) throw toSourceError(response.status, '', this.bucket);
+    return { etag: response.etag };
+  }
+
+  async read(key: string): Promise<{ body: Uint8Array; etag: string } | null> {
+    const { status, etag, bytes } = await this.object('GET', key);
+    if (status === 200) return { body: bytes, etag };
+    const error = toSourceError(status, strFromU8(bytes), this.bucket);
+    if (status === 404 && errorCode(error) !== 'NoSuchBucket') return null;
+    throw error;
+  }
+
+  async write(key: string, body: Uint8Array, contentType: string): Promise<{ etag: string }> {
+    const { status, etag, bytes } = await this.object('PUT', key, { body, contentType });
+    if (status !== 200) throw toWriteError(status, strFromU8(bytes), this.bucket);
+    return { etag };
+  }
+
+  async copy(from: string, to: string): Promise<void> {
+    const headers = { 'x-amz-copy-source': encodePath(`/${this.bucket}/${from}`) };
+    const { status, bytes } = await this.object('PUT', to, { headers });
+    const body = strFromU8(bytes);
+    // A copy that fails after it has begun is reported in the body of a 200.
+    if (status !== 200 || parseXml(body)?.Error) throw toWriteError(status, body, this.bucket);
+  }
+
+  private async object(
+    method: string,
+    key: string,
+    { body, contentType, headers }: { body?: Uint8Array; contentType?: string; headers?: Record<string, string> } = {},
+  ) {
+    const path = `${this.basePath}/${key}`;
+    const signed = signHeaders(
+      { method, host: this.host, path, headers: { ...headers, ...(body && { 'x-amz-content-sha256': sha256Hex(body) }) } },
+      this.signer(),
+    );
+    const { response, body: bytes } = await this.send(
+      `${this.origin}${encodePath(path)}`,
+      // Left out of the signature, as HTTP clients may rewrite it.
+      { method, headers: { ...signed, ...(contentType && { 'content-type': contentType }) }, body: body as BodyInit | undefined },
+      async (r) => new Uint8Array(await r.arrayBuffer()),
+      TRANSFER_TIMEOUT_MS,
+    );
+    return { status: response.status, etag: plainEtag(response.headers.get('etag')), bytes };
+  }
+
   private async listPage(params: Record<string, string>): Promise<ListPage> {
     const query: Record<string, string> = {
       'list-type': '2',
@@ -100,11 +152,16 @@ export class S3Source implements BookSource {
   }
 
   private async get(url: string, headers: Record<string, string>) {
+    const { response, body } = await this.send(url, { headers }, (r) => r.text(), TIMEOUT_MS);
+    return { status: response.status, body };
+  }
+
+  private async send<T>(url: string, init: RequestInit, read: (response: Response) => Promise<T>, timeout: number) {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+    const timer = setTimeout(() => abort.abort(), timeout);
     try {
-      const response = await this.fetch(url, { headers, signal: abort.signal });
-      return { status: response.status, body: await response.text() };
+      const response = await this.fetch(url, { ...init, signal: abort.signal });
+      return { response, body: await read(response) };
     } catch (cause) {
       throw new SourceError(
         'network',
@@ -202,6 +259,20 @@ export function describePath(path: string): { author: string | null; title: stri
     author: parts.length > 1 ? parts[0] : null,
     title: parts.length > 2 ? parts[parts.length - 2] : fileName,
   };
+}
+
+/** Without the quotes, and without the mark a proxy adds when it recompresses the file. */
+const plainEtag = (etag: string | null) => (etag ?? '').replace(/^W\//, '').replace(/"/g, '');
+
+const errorCode = (error: SourceError) => (error.cause as { code?: string } | undefined)?.code;
+
+/** Keys that can only read are common, and enough for everything else the app does. */
+function toWriteError(status: number, body: string, bucket: string): SourceError {
+  const error = toSourceError(status, body, bucket);
+  if (error.code !== 'auth' || errorCode(error) !== 'AccessDenied') return error;
+  return new SourceError('auth', `The access key may not save files in the bucket “${bucket}”. Give it permission to write.`, {
+    cause: error.cause,
+  });
 }
 
 function toSourceError(status: number, body: string, bucket: string): SourceError {

@@ -46,7 +46,10 @@ export function encodeQuery(query: Record<string, string>): string {
     .join('&');
 }
 
-/** Signs a body-less request; returns the headers to send (`host` is left to the HTTP client). */
+/**
+ * Signs a request; returns the headers to send (`host` is left to the HTTP client). One with
+ * a body has to be given its hash as the `x-amz-content-sha256` header.
+ */
 export function signHeaders(request: SignableRequest, signer: Signer): Record<string, string> {
   const headers: Record<string, string> = {
     'x-amz-content-sha256': EMPTY_SHA256,
@@ -88,6 +91,8 @@ export function presignQuery(
   );
   return `${encodeQuery(query)}&X-Amz-Signature=${signature}`;
 }
+
+export const sha256Hex = (body: Uint8Array): string => bytesToHex(sha256(body));
 
 function sign(
   { method, path, query = {} }: SignableRequest,

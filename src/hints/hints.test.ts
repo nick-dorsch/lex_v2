@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { type HintFetch, type HintRequest, hintCacheKey, streamHint } from './index';
+import { type HintFetch, type HintRequest, hintCacheKey, streamHint, streamTranslation } from './index';
+import { type SentenceRequest, sentenceCacheKey, splitTranslation } from './index';
 
 const req: HintRequest = {
   word: 'comieron',
@@ -165,6 +166,84 @@ describe('streamHint', () => {
     early.abort();
     await expect(requesting).rejects.toMatchObject({ code: 'aborted' });
     await expect(run(respond(happy), { signal: early.signal }).result).rejects.toMatchObject({ code: 'aborted' });
+  });
+});
+
+const sentence: SentenceRequest = {
+  sentence: 'Se le cayó el pan.',
+  before: 'Era tarde. El niño corría.',
+  after: 'Nadie lo vio.',
+  bookTitle: 'Cuentos',
+  bookAuthor: 'Ana Ruiz',
+  language: { code: 'es', name: 'Spanish' },
+  nativeLanguage: { code: 'en', name: 'English' },
+};
+
+describe('streamTranslation', () => {
+  const sent = async (request: SentenceRequest) => {
+    const fetch = respond(happy);
+    const result = await streamTranslation(request, { apiKey: 'test-key', fetch, onText: () => {} });
+    return { result, body: JSON.parse(fetch.mock.calls[0][1].body) };
+  };
+
+  it('sends the sentence apart from its context', async () => {
+    const { result, body } = await sent(sentence);
+    expect(result).toMatchObject({ text: HINT, complete: true });
+    expect(body).toMatchObject({ model: 'claude-haiku-5-5', stream: true });
+    expect(body.messages).toHaveLength(1);
+    expect(body.messages[0].content).toBe(
+      '<book>Cuentos, by Ana Ruiz</book>\n<before>Era tarde. El niño corría.</before>\n' +
+        '<sentence>Se le cayó el pan.</sentence>\n<after>Nadie lo vio.</after>',
+    );
+    expect(body.system).toContain('translation of that sentence into natural English');
+    expect(body.system).not.toContain('cayó');
+  });
+
+  it('leaves out context there is none of', async () => {
+    const { body } = await sent({ ...sentence, before: '', after: undefined, bookTitle: null, bookAuthor: null });
+    expect(body.messages[0].content).toBe('<sentence>Se le cayó el pan.</sentence>');
+  });
+});
+
+describe('sentenceCacheKey', () => {
+  const key = (over: Partial<SentenceRequest> = {}, model = 'm') => sentenceCacheKey({ ...sentence, ...over }, model);
+
+  it('ignores whitespace, unicode form and the book', () => {
+    expect(key({ sentence: ' Se le  cayo\u0301 el pan.', bookTitle: 'x' })).toBe(key());
+  });
+
+  it('changes with the sentence, its context, languages and model', () => {
+    const fr = { code: 'fr', name: 'French' };
+    const keys = [
+      key(),
+      key({ sentence: 'Otra.' }),
+      key({ before: undefined }),
+      key({ after: undefined }),
+      key({ language: fr }),
+      key({ nativeLanguage: fr }),
+      key({}, 'n'),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('never meets the key of a word hint', () => {
+    expect(JSON.parse(key())[0]).toBe('sentence');
+    expect(typeof JSON.parse(hintCacheKey(req, 'm'))[0]).toBe('number');
+  });
+});
+
+describe('splitTranslation', () => {
+  it('separates the translation from the explanation', () => {
+    expect(splitTranslation('He dropped the bread.\n\n"Se le" makes it an accident.')).toEqual({
+      translation: 'He dropped the bread.',
+      note: '"Se le" makes it an accident.',
+    });
+  });
+
+  it('copes with a reply still arriving, or with nothing to explain', () => {
+    expect(splitTranslation('')).toEqual({ translation: '', note: '' });
+    expect(splitTranslation('He dropped')).toEqual({ translation: 'He dropped', note: '' });
+    expect(splitTranslation('He dropped it.\n')).toEqual({ translation: 'He dropped it.', note: '' });
   });
 });
 

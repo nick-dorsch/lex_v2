@@ -11,9 +11,11 @@ import { createGunzip } from 'node:zlib';
 // @ts-ignore TS5097: node needs the extension
 import { foldKey, INDEXES, SCHEMA, SCHEMA_VERSION, type PackedForm } from '../../src/dictionary/schema.ts';
 // @ts-ignore TS5097: node needs the extension
-import { normalizeWord } from '../../src/text/tokenize.ts';
+import { DICTIONARY_LANGUAGES } from '../../src/dictionary/languages.ts';
 // @ts-ignore TS5097: node needs the extension
-import { extractGender, extractSenses, extractTableForms, isUsable } from './extract.ts';
+import { normalizeWord, tokenize } from '../../src/text/tokenize.ts';
+// @ts-ignore TS5097: node needs the extension
+import { extractGender, extractSenses, extractTableForms, isPhrase, isUsable } from './extract.ts';
 // @ts-ignore TS5097: node needs the extension
 import type { FormLink, TableForm, WiktextractRecord } from './extract.ts';
 // @ts-ignore TS5097: node needs the extension
@@ -23,7 +25,7 @@ interface Entry { id: number; key: string; caseDiffers: boolean; dotted: boolean
 interface Link extends FormLink { word: string; key: string; pos: string }
 interface PendingForm extends TableForm { lemma: Entry }
 interface Word { entries: Entry[]; forms: { packed: PackedForm; weak: boolean }[] }
-export interface BuildStats { entries: number; words: number; descriptions: number; records: number }
+export interface BuildStats { entries: number; words: number; phrases: number; descriptions: number; records: number }
 
 const CACHE_DIR = '.cache/dictionary';
 
@@ -54,9 +56,25 @@ export async function buildDictionary(options: { lang: string; input: string; ou
     return entry;
   };
 
+  const language = DICTIONARY_LANGUAGES[source.code];
+  const insertPhrase = db.prepare('INSERT OR IGNORE INTO phrase (first, key, headword, verb) VALUES (?, ?, ?, ?)');
+  let phraseCount = 0;
+  /** Expressions get an entry like any word, and a row to find them by in a sentence. */
+  const addPhrase = (record: WiktextractRecord) => {
+    const { senses, dated } = extractSenses(record);
+    const raw = tokenize(record.word).flatMap((t: { normalized: string | null }) => (t.normalized ? [t.normalized] : []));
+    if (!senses.length || dated || raw.length < 2) return;
+    const phrase = language?.phraseWords ? language.phraseWords(raw, record.pos) : { words: raw, verb: -1 };
+    if (!phrase) return;
+    addEntry(record.word, record.pos, extractGender(record), senses, dated);
+    phraseCount += Number(insertPhrase.run(phrase.words[0], phrase.words.join(' '), record.word, phrase.verb).changes);
+  };
+
   for await (const record of readRecords(options.input)) {
     records++;
-    if (record.lang_code !== source.code || !isUsable(record)) continue;
+    if (record.lang_code !== source.code) continue;
+    if (isPhrase(record)) addPhrase(record);
+    if (!isUsable(record)) continue;
     const { word, pos } = record;
     const { senses, dated, links } = extractSenses(record);
     for (const link of links) {
@@ -150,7 +168,7 @@ export async function buildDictionary(options: { lang: string; input: string; ou
   const insertDescr = db.prepare('INSERT INTO descr (id, text) VALUES (?, ?)');
   for (const [text, id] of descriptions) insertDescr.run(id, text);
 
-  const stats = { entries: entryCount, words: words.size, descriptions: descriptions.size, records };
+  const stats = { entries: entryCount, words: words.size, phrases: phraseCount, descriptions: descriptions.size, records };
   const insertMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
   const meta = {
     schema_version: SCHEMA_VERSION,
@@ -163,6 +181,7 @@ export async function buildDictionary(options: { lang: string; input: string; ou
     build_date: new Date().toISOString(),
     entries: stats.entries,
     words: stats.words,
+    phrases: stats.phrases,
   };
   for (const [key, value] of Object.entries(meta)) insertMeta.run(key, String(value));
   db.exec(INDEXES);

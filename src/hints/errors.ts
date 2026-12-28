@@ -7,7 +7,7 @@ const MESSAGES: Record<HintErrorCode, string> = {
   overloaded: 'Claude is busy right now. Try again in a moment.',
   network: 'Could not reach Claude. Check your connection.',
   aborted: 'Hint cancelled.',
-  unknown: 'Could not get a hint.',
+  unknown: 'Could not get an answer from Claude.',
 };
 
 /** `message` is short and safe to show to the user. */

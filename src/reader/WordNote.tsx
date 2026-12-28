@@ -11,21 +11,21 @@ const MAX_LINES = 3;
 const MAX_SENSES = 3;
 
 /**
- * A word's dictionary meanings in brief, shown under the sentence being read so that a quick
+ * A word's dictionary meanings in brief, shown just above the word so that a quick
  * look does not take the reader away from the text. Touching it opens the full card.
  */
 export function WordNote({
   word,
   hint,
-  top,
+  place,
   maxHeight,
   onOpen,
   onClose,
 }: {
   word: string;
   hint: HintState;
-  /** Where the note starts, just under the sentence, and how much room it has. */
-  top: number;
+  /** The edge of the page the note is held from, and how much room it has. */
+  place: { top: number } | { bottom: number };
   maxHeight: number;
   onOpen: () => void;
   onClose: () => void;
@@ -51,7 +51,7 @@ export function WordNote({
     : [];
 
   return (
-    <Animated.View style={[styles.note, { top, maxHeight, opacity: shown }]}>
+    <Animated.View style={[styles.note, { ...place, maxHeight, opacity: shown }]}>
       <Pressable onPress={onOpen} accessibilityLabel={`More about ${word}`} android_ripple={{ color: 'rgba(255,255,255,0.06)' }} style={styles.touch}>
         <View style={styles.lines}>
           {dictionary === undefined ? null : lines.length === 0 ? (

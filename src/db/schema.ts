@@ -95,6 +95,20 @@ const MIGRATIONS: string[] = [
   ) WITHOUT ROWID;
   CREATE INDEX book_words_by_book ON book_words (book_id);
   `,
+  `
+  -- Reading stats: each sentence once, on the local day it was first read past. Rows outlive
+  -- their book, so deleting one does not undo the reading.
+  CREATE TABLE sentences_read (
+    book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+    sentence INTEGER NOT NULL,             -- index within the book
+    language TEXT NOT NULL,
+    day TEXT NOT NULL,                     -- YYYY-MM-DD on the device's clock
+    UNIQUE (book_id, sentence)
+  );
+  CREATE INDEX sentences_read_by_day ON sentences_read (language, day);
+  -- Nothing earlier is shown as history: word timestamps from before this may be bulk imports.
+  INSERT OR IGNORE INTO settings (key, value) VALUES ('stats_since', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+  `,
 ];
 
 export async function migrate(db: SqlDriver): Promise<void> {

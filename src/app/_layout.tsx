@@ -12,6 +12,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
+import { startAutoBackup } from '@/services/backup';
 import { loadPreferences } from '@/services/preferences';
 import { colors } from '@/theme';
 
@@ -29,6 +30,8 @@ export default function RootLayout() {
   useEffect(() => {
     loadPreferences().catch(() => {});
   }, []);
+
+  useEffect(() => startAutoBackup(), []);
 
   useEffect(() => {
     if (fontsLoaded) SplashScreen.hideAsync();

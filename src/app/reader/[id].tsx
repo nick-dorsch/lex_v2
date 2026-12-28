@@ -2,11 +2,14 @@ import { ArrowLeft, ChevronUp } from 'lucide-react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
+import type { GestureResponderEvent, HostInstance } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { SectionPicker } from '@/reader/SectionPicker';
 import { ProgressLine, SentenceTokens, StatusButtons } from '@/reader/components';
+import { nearestBox, type Box } from '@/reader/nearest';
+import { SentenceCard } from '@/reader/SentenceCard';
 import { NEIGHBOURS, useReader, type ReaderGroup } from '@/reader/useReader';
 import { WordCard } from '@/reader/WordCard';
 import { WordNote } from '@/reader/WordNote';
@@ -30,20 +33,27 @@ const PAGE_MARGIN = 24;
 /** A section's opening short enough to be a heading is set larger than the text under it. */
 const HEADING_SCALE = 1.3;
 const HEADING_CHARS = 60;
-/** The dictionary note sits this far under the sentence, and always has at least this much room. */
-const NOTE_GAP = 14;
-const NOTE_MIN = 130;
+/** The dictionary note sits this far above its word, or under it when there is less room than this above. */
+const NOTE_GAP = 8;
+const NOTE_MIN = 110;
 const BUTTONS_HEIGHT = 84;
+/** A long press this far above or below the text being read still counts as on it. */
+const HOLD_REACH = 20;
 
 export default function Reader() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const reader = useReader(Number(id));
-  const { state, hint, selectedToken } = reader;
+  const { state, hint, subject } = reader;
   const [choosingSection, setChoosingSection] = useState(false);
   const textScale = fontScalePreference.use();
   const [pageHeight, setPageHeight] = useState(0);
   /** Full-size height of each group on the page, by its first sentence. */
   const [heights, setHeights] = useState<Record<number, number>>({});
+  /** Where the tapped word is on the page, for placing the dictionary note. */
+  const [anchor, setAnchor] = useState<{ index: number; top: number; bottom: number } | null>(null);
+  const pageView = useRef<HostInstance>(null);
+  /** The pieces of the text being read, by first token, for finding the sentence under a long press. */
+  const clusters = useRef(new Map<number, HostInstance>()).current;
 
   // Where the page is, in slots: it follows the finger and comes to rest on the slot of the
   // group being read. Every group derives its place, size and brightness from this one value,
@@ -68,12 +78,18 @@ export default function Reader() {
         Animated.timing(page, { toValue, duration, easing: Easing.out(Easing.quad), useNativeDriver: true }).start(() => done()),
       );
     let busy = false;
+    // The finger that opened a translation may still be down: moving it must not swipe the page behind.
+    const held = () => readerRef.current.sentence != null;
     return Gesture.Pan()
       .runOnJS(true)
       .activeOffsetY([-12, 12])
       .failOffsetX([-24, 24])
+      // A swipe puts away the dictionary note, wherever on the page it starts.
+      .onStart(() => {
+        if (!held()) readerRef.current.deselect();
+      })
       .onUpdate((e) => {
-        if (busy) return;
+        if (busy || held()) return;
         const r = readerRef.current;
         let steps = Math.max(-1, Math.min(1, -e.translationY / DRAG_STEP));
         // With nowhere to go, the page gives a little and no more.
@@ -81,7 +97,7 @@ export default function Reader() {
         page.setValue(resting.current + steps);
       })
       .onEnd(async (e) => {
-        if (busy) return;
+        if (busy || held()) return;
         const up = e.translationY < -SWIPE_DISTANCE || e.velocityY < -SWIPE_VELOCITY;
         const down = e.translationY > SWIPE_DISTANCE || e.velocityY > SWIPE_VELOCITY;
         const r = readerRef.current;
@@ -119,13 +135,33 @@ export default function Reader() {
     );
   }
 
+  /** A long press beside the words: translates the sentence it is nearest to. */
+  const holdPage = async (e: GestureResponderEvent) => {
+    const { pageX, pageY } = e.nativeEvent;
+    const boxes = await Promise.all(
+      [...clusters].map(
+        ([index, view]) =>
+          new Promise<Box>((done) =>
+            view.measure((_x, _y, width, height, left, top) => done({ index, left, top, right: left + width, bottom: top + height })),
+          ),
+      ),
+    );
+    const index = nearestBox(pageX, pageY, boxes, HOLD_REACH);
+    // Away from the text it is a touch on the empty page, however long it lasts.
+    if (index == null) reader.deselect();
+    else reader.translate(index);
+  };
+
   const { book, section } = state;
-  const selectedStatus = selectedToken?.normalized ? state.statuses.get(selectedToken.normalized) : undefined;
-  // The foot of the sentence being read, which the dictionary note hangs under.
-  const focused = state.groups.find((g) => g.offset === 0);
-  const focusedHeight = (focused && heights[focused.start]) || 0;
-  const foot = pageHeight / 2 + Math.min(focusedHeight, pageHeight - 2 * PAGE_MARGIN) / 2;
-  const noteTop = Math.max(PAGE_MARGIN, Math.min(foot + NOTE_GAP, pageHeight - BUTTONS_HEIGHT - NOTE_MIN));
+  const selectedStatus = subject ? state.statuses.get(subject.key) : undefined;
+  // The dictionary note sits just above the tapped word, leaving the text after it clear.
+  const word = anchor && anchor.index === reader.selected ? anchor : null;
+  const above = word != null && word.top - NOTE_GAP - space.sm >= NOTE_MIN;
+  const note = !word
+    ? null
+    : above
+      ? { place: { bottom: pageHeight - word.top + NOTE_GAP }, maxHeight: word.top - NOTE_GAP - space.sm }
+      : { place: { top: word.bottom + NOTE_GAP }, maxHeight: Math.max(NOTE_MIN, pageHeight - BUTTONS_HEIGHT - word.bottom - NOTE_GAP) };
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -148,64 +184,86 @@ export default function Reader() {
 
       <View style={styles.page}>
         <GestureDetector gesture={swipe}>
-          <Pressable style={styles.groups} onPress={reader.deselect} onLayout={(e) => setPageHeight(e.nativeEvent.layout.height)}>
-            {state.groups.map((group, n) => (
-              <Animated.View
-                key={group.start}
-                pointerEvents={group.offset === 0 ? 'auto' : 'none'}
-                onLayout={(e) => {
-                  const height = e.nativeEvent.layout.height;
-                  setHeights((prev) => {
-                    if (prev[group.start] === height) return prev;
-                    // Groups that have left the page are forgotten.
-                    const next: Record<number, number> = { [group.start]: height };
-                    for (const g of readerRef.current.state?.groups ?? []) if (g.start in prev && g.start !== group.start) next[g.start] = prev[g.start];
-                    return next;
-                  });
-                }}
-                style={[styles.group, placement(state.groups, n, state.slot, heights, pageHeight, page)]}>
-                {group.blocks.map((block) => (
-                  <SentenceTokens
-                    key={block.offset}
-                    tokens={block.tokens}
-                    indexOffset={block.offset}
-                    statuses={state.statuses}
-                    selected={group.offset === 0 ? reader.selected : null}
-                    onSelect={reader.select}
-                    scale={fontScale(group.chars) * textScale * (group.heading && group.chars <= HEADING_CHARS ? HEADING_SCALE : 1)}
-                    heading={group.heading}
-                  />
-                ))}
-              </Animated.View>
-            ))}
-          </Pressable>
+          <View ref={pageView} style={styles.page}>
+            <Pressable style={styles.groups} onPress={reader.deselect} onLongPress={holdPage} onLayout={(e) => setPageHeight(e.nativeEvent.layout.height)}>
+              {state.groups.map((group, n) => (
+                <Animated.View
+                  key={group.start}
+                  pointerEvents={group.offset === 0 ? 'auto' : 'none'}
+                  onLayout={(e) => {
+                    const height = e.nativeEvent.layout.height;
+                    setHeights((prev) => {
+                      if (prev[group.start] === height) return prev;
+                      // Groups that have left the page are forgotten.
+                      const next: Record<number, number> = { [group.start]: height };
+                      for (const g of readerRef.current.state?.groups ?? []) if (g.start in prev && g.start !== group.start) next[g.start] = prev[g.start];
+                      return next;
+                    });
+                  }}
+                  style={[styles.group, placement(state.groups, n, state.slot, heights, pageHeight, page)]}>
+                  {group.blocks.map((block) => (
+                    <SentenceTokens
+                      key={block.offset}
+                      tokens={block.tokens}
+                      indexOffset={block.offset}
+                      statuses={state.statuses}
+                      idioms={group.idioms}
+                      selected={group.offset === 0 ? reader.selected : null}
+                      // A second tap on the word opens its full card, as tapping the note does.
+                      onSelect={(index, view) => {
+                        if (index === reader.selected) return reader.expand();
+                        pageView.current?.measureInWindow((_x, pageTop) =>
+                          view.measureInWindow((_wx, top, _w, height) => setAnchor({ index, top: top - pageTop, bottom: top - pageTop + height })),
+                        );
+                        reader.select(index);
+                      }}
+                      onHold={reader.translate}
+                      onCluster={
+                        group.offset === 0
+                          ? (index, view) => {
+                              if (view) clusters.set(index, view);
+                              else clusters.delete(index);
+                            }
+                          : undefined
+                      }
+                      scale={fontScale(group.chars) * textScale * (group.heading && group.chars <= HEADING_CHARS ? HEADING_SCALE : 1)}
+                      heading={group.heading}
+                    />
+                  ))}
+                </Animated.View>
+              ))}
+            </Pressable>
+          {subject && hint && note && !reader.expanded && (
+            <>
+              <WordNote
+                key={reader.selected}
+                word={subject.title}
+                hint={hint}
+                place={note.place}
+                maxHeight={note.maxHeight}
+                onOpen={reader.expand}
+                onClose={reader.deselect}
+              />
+              <View style={styles.buttons}>
+                <StatusButtons status={selectedStatus} onLearning={() => reader.markSelected('learning')} onKnown={() => reader.markSelected('known')} />
+              </View>
+            </>
+          )}
+          </View>
         </GestureDetector>
-        {selectedToken && hint && !reader.expanded && (
-          <>
-            <WordNote
-              key={reader.selected}
-              word={selectedToken.text}
-              hint={hint}
-              top={noteTop}
-              maxHeight={pageHeight - BUTTONS_HEIGHT - noteTop}
-              onOpen={reader.expand}
-              onClose={reader.deselect}
-            />
-            <View style={styles.buttons}>
-              <StatusButtons status={selectedStatus} onLearning={() => reader.markSelected('learning')} onKnown={() => reader.markSelected('known')} />
-            </View>
-          </>
-        )}
-        {selectedToken && hint && reader.expanded && (
+        {subject && hint && reader.expanded && (
           <WordCard
-            key={reader.selected}
-            word={selectedToken.text}
+            key={subject.key}
+            word={subject.title}
             hint={hint}
             status={selectedStatus}
+            parts={subject.parts}
+            onPart={(index) => reader.select(index, true)}
             onClose={reader.deselect}
             onMark={reader.markSelected}
           />
         )}
+        {reader.sentence && <SentenceCard sentence={reader.sentence} onClose={reader.deselect} />}
         {choosingSection && (
           <SectionPicker
             sections={state.sections}

@@ -11,6 +11,9 @@ Read `AGENTS.md` for Expo rules (Expo APIs change every SDK: check the docs, do 
   language, with status `seen | learning | known`. Tokens are computed at render time, never stored.
 - Tapping a word shows the dictionary entry (offline SQLite built from Wiktionary by `tools/dictionary`)
   followed by an in-context hint streamed from Claude Haiku.
+- Idioms and fixed expressions are the dictionary's multi-word entries, found in each sentence by
+  `src/dictionary/phrases.ts` (no model involved). They are underlined, and tracked in the `words`
+  table under the entry's key ("echar de menos"), so status and revision work as for a word.
 - Learning language v1: Spanish; native language English. New languages = entry in
   `src/core/language.ts` + a dictionary build.
 
@@ -18,7 +21,7 @@ Read `AGENTS.md` for Expo rules (Expo APIs change every SDK: check the docs, do 
 
 - `src/app/` expo-router screens only. `src/core` shared types, `src/db` app store, `src/text`
   segmentation, `src/epub` parsing, `src/sources` book sources, `src/dictionary` lookup,
-  `src/hints` Claude client, `src/theme` colours/typography, `tools/` Node-side build tools.
+  `src/hints` Claude client, `src/backup` snapshot/merge of progress to the book storage, `src/theme` colours/typography, `tools/` Node-side build tools.
 - All SQL goes through `SqlDriver` (`src/db/driver.ts`) so logic is unit-testable under Node.
 - Code under `src/` (except `*.test.ts` and `src/db/drivers/node.ts`) runs on Hermes: no Node
   built-ins, no WebCrypto, no `Intl.Segmenter`, no DOM.

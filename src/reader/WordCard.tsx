@@ -1,15 +1,15 @@
-import { useEffect, useRef } from 'react';
-import { Animated, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { WordStatus } from '@/db/store';
 import { colors, fonts, radius, space } from '@/theme';
 
 import { StatusButtons } from './components';
+import { FullCard } from './FullCard';
 import { HintBody } from './HintBody';
 import type { HintState } from './useReader';
 
 /**
- * Covers the reading area while a word is selected: the word, its dictionary entry and hint,
+ * Covers the reading area while a word or an expression is selected: its dictionary entry and hint,
  * with the Learning / Known choice pinned at the bottom. A touch anywhere on it, the back button,
  * or choosing a status dismisses it; dragging still scrolls a long entry.
  */
@@ -17,60 +17,47 @@ export function WordCard({
   word,
   hint,
   status,
+  parts,
+  onPart,
   onClose,
   onMark,
 }: {
   word: string;
   hint: HintState;
   status: WordStatus | undefined;
+  /** For an expression: its words in the sentence. Touching one opens that word's own card. */
+  parts?: { index: number; text: string }[];
+  onPart?: (index: number) => void;
   onClose: () => void;
   onMark: (status: WordStatus) => void;
 }) {
-  const shown = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.timing(shown, { toValue: 1, duration: 160, useNativeDriver: true }).start();
-  }, [shown]);
-  useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      onClose();
-      return true;
-    });
-    return () => sub.remove();
-  }, [onClose]);
-
   return (
-    <Animated.View
-      style={[
-        styles.card,
-        { opacity: shown, transform: [{ translateY: shown.interpolate({ inputRange: [0, 1], outputRange: [18, 0] }) }] },
-      ]}>
-      <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
-        <Pressable onPress={onClose} accessibilityLabel="Close" style={styles.touch}>
-          <Text style={styles.word}>{word}</Text>
-          <HintBody hint={hint} />
-        </Pressable>
-      </ScrollView>
-      <Pressable onPress={onClose} style={styles.footer}>
-        <StatusButtons status={status} onLearning={() => onMark('learning')} onKnown={() => onMark('known')} />
-      </Pressable>
-    </Animated.View>
+    <FullCard
+      onClose={onClose}
+      footer={<StatusButtons status={status} onLearning={() => onMark('learning')} onKnown={() => onMark('known')} />}>
+      <Text style={styles.word}>{word}</Text>
+      {parts && (
+        <View style={styles.parts}>
+          {parts.map((part) => (
+            <Pressable
+              key={part.index}
+              onPress={() => onPart?.(part.index)}
+              accessibilityLabel={`About the word ${part.text}`}
+              android_ripple={{ color: colors.buttonPressed }}
+              style={styles.part}>
+              <Text style={styles.partText}>{part.text}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      <HintBody hint={hint} />
+    </FullCard>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    ...StyleSheet.absoluteFill,
-    margin: space.md,
-    backgroundColor: colors.bg,
-    borderRadius: radius.lg,
-    borderWidth: 1.5,
-    borderColor: colors.borderStrong,
-    elevation: 8,
-    overflow: 'hidden',
-  },
   word: { marginBottom: space.sm, fontFamily: fonts.bold, fontSize: 28, lineHeight: 40, color: colors.goldSoft },
-  body: { flex: 1 },
-  bodyContent: { flexGrow: 1 },
-  touch: { flexGrow: 1, padding: space.lg },
-  footer: { padding: space.md },
+  parts: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginBottom: space.md },
+  part: { paddingVertical: space.xs, paddingHorizontal: space.md, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.borderStrong, overflow: 'hidden' },
+  partText: { fontFamily: fonts.regular, fontSize: 16, lineHeight: 24, color: colors.text },
 });

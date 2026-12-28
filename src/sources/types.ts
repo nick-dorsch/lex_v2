@@ -15,8 +15,19 @@ export interface DownloadRequest {
   headers: Record<string, string>;
 }
 
+/** Small files of the app's own, kept beside the books. Every method rejects with a `SourceError`. */
+export interface FileStore {
+  /** The file's version tag, which changes with its contents; null if there is no such file. */
+  stat(key: string): Promise<{ etag: string } | null>;
+  /** The whole file, or null if there is no such file. */
+  read(key: string): Promise<{ body: Uint8Array; etag: string } | null>;
+  /** Creates or replaces a file, all of it or nothing. */
+  write(key: string, body: Uint8Array, contentType: string): Promise<{ etag: string }>;
+  copy(from: string, to: string): Promise<void>;
+}
+
 /** Every method rejects with a `SourceError`. */
-export interface BookSource {
+export interface BookSource extends FileStore {
   /** All `.epub` files in the source, sorted by key. */
   list(): Promise<RemoteBook[]>;
   /** A short-lived request that a native downloader can GET. Do not persist it. */

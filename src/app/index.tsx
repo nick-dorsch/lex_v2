@@ -1,16 +1,18 @@
 import { Image } from 'expo-image';
-import { ChevronRight, Layers, Settings as SettingsIcon } from 'lucide-react-native';
+import { ChartColumn, ChevronRight, Layers, Settings as SettingsIcon, WholeWord } from 'lucide-react-native';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { LEARNING_LANGUAGE } from '@/core/language';
 import { listBooks, type Book } from '@/db/store';
+import { coverageLabel, getCoverage } from '@/library/coverage';
 import { getReviewCounts } from '@/review/store';
 import { newPerDay } from '@/services/preferences';
+import { lookForBackup, useBackupStatus } from '@/services/backup';
 import { getDb } from '@/services/db';
-import { dictionaryKey, installDictionary, isDictionaryInstalled } from '@/services/dictionary';
+import { dictionaryKey, installDictionary, isDictionaryInstalled, isDictionaryOutdated } from '@/services/dictionary';
 import { importBook, type ImportStage } from '@/services/importBook';
 import { loadSource, type ConfiguredSource } from '@/services/sources';
 import type { RemoteBook } from '@/sources';
@@ -27,6 +29,7 @@ const STAGE_LABEL: Record<ImportStage, string> = { downloading: 'Downloading…'
 
 export default function Library() {
   const [books, setBooks] = useState<Book[]>([]);
+  const [coverage, setCoverage] = useState<Map<number, number>>(new Map());
   const [remote, setRemote] = useState<RemoteBook[]>([]);
   const [source, setSource] = useState<ConfiguredSource | null>(null);
   const [loading, setLoading] = useState(true);
@@ -34,9 +37,12 @@ export default function Library() {
   const [revision, setRevision] = useState<{ due: number; fresh: number } | null>(null);
   const newCards = newPerDay.use();
   const [importing, setImporting] = useState<{ key: string; stage: ImportStage } | null>(null);
-  const [dictionary, setDictionary] = useState<'installed' | 'missing' | 'downloading'>(() =>
+  const [dictionary, setDictionary] = useState<'installed' | 'outdated' | 'missing' | 'downloading'>(() =>
     isDictionaryInstalled(LEARNING_LANGUAGE) ? 'installed' : 'missing',
   );
+  useEffect(() => {
+    isDictionaryOutdated(LEARNING_LANGUAGE).then((outdated) => outdated && setDictionary((d) => (d === 'installed' ? 'outdated' : d)));
+  }, []);
 
   async function downloadDictionary() {
     if (!source) return;
@@ -44,9 +50,12 @@ export default function Library() {
     setDictionary('downloading');
     try {
       await installDictionary(source, LEARNING_LANGUAGE);
-      setDictionary('installed');
+      if (await isDictionaryOutdated(LEARNING_LANGUAGE)) {
+        setDictionary('outdated');
+        setError(`The dictionary in your storage is an older one. Build it again and upload it as ${dictionaryKey(LEARNING_LANGUAGE, source.config.prefix)}.`);
+      } else setDictionary('installed');
     } catch (e) {
-      setDictionary('missing');
+      setDictionary(isDictionaryInstalled(LEARNING_LANGUAGE) ? 'outdated' : 'missing');
       setError(`Could not download the dictionary. Upload it to your storage as ${dictionaryKey(LEARNING_LANGUAGE, source.config.prefix)}.`);
     }
   }
@@ -59,6 +68,8 @@ export default function Library() {
       setRevision(await getReviewCounts(db, LEARNING_LANGUAGE, { now: new Date(), dayStart: startOfDay(), newPerDay: newCards }));
       const configured = await loadSource();
       setSource(configured);
+      // Not awaited, and after the other queries: the list does not wait for these figures.
+      getCoverage(db).then(setCoverage, () => {});
       setRemote(configured ? await configured.source.list() : []);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the library.');
@@ -66,6 +77,19 @@ export default function Library() {
       setLoading(false);
     }
   }, [newCards]);
+
+  // On a new install, a backup already in the storage is offered before anything is read.
+  const backup = useBackupStatus();
+  const [backupFound, setBackupFound] = useState(false);
+  const untouched = backup != null && backup.connected && !backup.backedUpAt && !backup.etag;
+  useEffect(() => {
+    if (!untouched) return setBackupFound(false);
+    let current = true;
+    lookForBackup().then((found) => current && setBackupFound(found != null), () => {});
+    return () => {
+      current = false;
+    };
+  }, [untouched]);
 
   useFocusEffect(
     useCallback(() => {
@@ -101,7 +125,11 @@ export default function Library() {
     <SafeAreaView style={styles.screen}>
       <View style={styles.header}>
         <Text style={type.title}>Library</Text>
-        <IconButton icon={SettingsIcon} label="Settings" onPress={() => router.push('/settings')} />
+        <View style={styles.actions}>
+          <IconButton icon={WholeWord} label="Words" onPress={() => router.push('/words')} />
+          <IconButton icon={ChartColumn} label="Statistics" onPress={() => router.push('/stats')} />
+          <IconButton icon={SettingsIcon} label="Settings" onPress={() => router.push('/settings')} />
+        </View>
       </View>
       {error && (
         <View style={{ paddingHorizontal: space.lg, paddingBottom: space.md }}>
@@ -110,8 +138,18 @@ export default function Library() {
       )}
       {source && dictionary !== 'installed' && (
         <View style={styles.banner}>
-          <Text style={[type.muted, { flex: 1 }]}>Download the Spanish dictionary to see definitions when you tap a word.</Text>
-          <Button label={dictionary === 'downloading' ? 'Downloading' : 'Download'} variant="secondary" busy={dictionary === 'downloading'} onPress={downloadDictionary} />
+          <Text style={[type.muted, { flex: 1 }]}>
+            {dictionary === 'outdated'
+              ? 'Update the Spanish dictionary to have idioms and fixed expressions marked as you read.'
+              : 'Download the Spanish dictionary to see definitions when you tap a word.'}
+          </Text>
+          <Button label={dictionary === 'downloading' ? 'Downloading' : dictionary === 'outdated' ? 'Update' : 'Download'} variant="secondary" busy={dictionary === 'downloading'} onPress={downloadDictionary} />
+        </View>
+      )}
+      {backupFound && (
+        <View style={styles.banner}>
+          <Text style={[type.muted, { flex: 1 }]}>A backup of your words and progress is in your storage.</Text>
+          <Button label="Restore" variant="secondary" onPress={() => router.push('/settings/backup')} />
         </View>
       )}
       {revision && revision.due + revision.fresh > 0 && (
@@ -149,10 +187,12 @@ export default function Library() {
             if (item.kind === 'local') {
               const { book } = item;
               const fraction = book.sentenceCount > 1 ? book.position / (book.sentenceCount - 1) : 0;
+              const known = coverage.get(book.id);
               return (
                 <BookRow
                   title={book.title}
                   author={book.author}
+                  note={known == null ? undefined : coverageLabel(known)}
                   cover={book.coverPath}
                   onPress={() => router.push({ pathname: '/reader/[id]', params: { id: String(book.id) } })}
                   footer={
@@ -202,6 +242,7 @@ function startOfDay(): Date {
 function BookRow({
   title,
   author,
+  note,
   cover,
   footer,
   dimmed,
@@ -209,6 +250,8 @@ function BookRow({
 }: {
   title: string;
   author: string | null;
+  /** Shown at the end of the author's line. */
+  note?: string;
   cover: string | null;
   footer: React.ReactNode;
   dimmed?: boolean;
@@ -227,9 +270,12 @@ function BookRow({
         <Text style={styles.bookTitle} numberOfLines={2}>
           {title}
         </Text>
-        <Text style={type.muted} numberOfLines={1}>
-          {author ?? 'Unknown author'}
-        </Text>
+        <View style={styles.byline}>
+          <Text style={[type.muted, { flex: 1 }]} numberOfLines={1}>
+            {author ?? 'Unknown author'}
+          </Text>
+          {note && <Text style={styles.percent}>{note}</Text>}
+        </View>
         <View style={{ flex: 1 }} />
         {footer}
       </View>
@@ -259,6 +305,7 @@ const styles = StyleSheet.create({
     paddingRight: space.sm,
     paddingVertical: space.sm,
   },
+  actions: { flexDirection: 'row', gap: space.sm },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -278,6 +325,7 @@ const styles = StyleSheet.create({
   coverPlaceholder: { alignItems: 'center', justifyContent: 'center' },
   coverInitial: { fontFamily: fonts.bold, fontSize: 24, color: colors.textSubtle },
   bookTitle: { fontFamily: fonts.bold, fontSize: 16, lineHeight: 22, color: colors.text },
+  byline: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   progress: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   percent: { fontFamily: fonts.regular, fontSize: 12, color: colors.textSubtle },
   stage: { fontFamily: fonts.regular, fontSize: 12, color: colors.goldSoft },

@@ -8,6 +8,8 @@ about what it means in that sentence. Lex keeps track of which words you know.
   laid out as `Author/Title/book.epub`, with an optional `cover.jpg` beside each book.
 - Definitions come from an offline dictionary built from Wiktionary.
 - Hints come from Claude Haiku, using your own Anthropic API key.
+- Your words and progress are backed up to that same storage, at `lex/backup/`, when you leave
+  the app (Settings → Backup). For this the storage key needs permission to write.
 - Everything else stays on the phone: there is no server and no account.
 
 The learning language is Spanish and the native language is English. See
@@ -178,6 +180,12 @@ Definitions and hints are in English.
    dictionary does not list. Spanish uses this to look up a verb with pronouns attached, such
    as *tráemelo*, under the verb itself.
 
+5. **Optionally, add rules for expressions** in the same file. The dictionary's multi-word
+   entries (*echar de menos*, *a lo mejor*) are underlined in the text and tracked like words.
+   Without rules they are only found written exactly as the dictionary lists them. Spanish
+   adds `phraseWords`, which says which word of an expression is its verb, so that *echaba de
+   menos* is found too, and leaves out entries that would be found everywhere, such as *ser de*.
+
 A book's language is read from its EPUB metadata when it is imported. A book whose language is
 missing or not registered is treated as Spanish (`DEFAULT_LANGUAGE` in
 `src/services/importBook.ts`).
@@ -192,6 +200,7 @@ missing or not registered is treated as Spanish (`DEFAULT_LANGUAGE` in
 | `src/sources/` | Book storage; S3-compatible for now |
 | `src/dictionary/`, `src/hints/` | Dictionary lookup and the Claude hint client |
 | `src/db/` | The app's SQLite store |
+| `src/backup/` | Backup and restore of words and progress |
 | `tools/` | Node tools: dictionary build, library upload, local S3 |
 | `scripts/` | Emulator, release build and settings helpers |
 

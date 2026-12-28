@@ -1,5 +1,6 @@
 import { type ApiError, fromApiError, HintError } from './errors';
 import { type HintRequest, systemPrompt, userPrompt } from './prompt';
+import { type SentenceRequest, sentenceSystemPrompt, sentenceUserPrompt } from './sentence';
 import { SseParser } from './sse';
 
 export const DEFAULT_HINT_MODEL = 'claude-haiku-5-5';
@@ -8,6 +9,8 @@ const API_URL = 'https://api.anthropic.com/v1/messages';
 const API_VERSION = '2026-10-21';
 // Thinking tokens count towards this too; the prompt is what keeps the hint short.
 const MAX_TOKENS = 1024;
+// A translation is as long as its sentence, and some run to most of a page.
+const MAX_TRANSLATION_TOKENS = 4096;
 
 /** The part of `fetch` used here. Both `expo/fetch` and the standard `fetch` satisfy it. */
 export type HintFetch = (
@@ -65,7 +68,16 @@ function parseJson<T>(text: string): T | undefined {
 }
 
 /** Streams a hint, calling `onText` for each piece. Every failure rejects with a `HintError`. */
-export async function streamHint(req: HintRequest, opts: HintOptions): Promise<HintResult> {
+export function streamHint(req: HintRequest, opts: HintOptions): Promise<HintResult> {
+  return streamReply({ system: systemPrompt(req), user: userPrompt(req), maxTokens: MAX_TOKENS }, opts);
+}
+
+/** Streams a sentence's translation, in the same way. */
+export function streamTranslation(req: SentenceRequest, opts: HintOptions): Promise<HintResult> {
+  return streamReply({ system: sentenceSystemPrompt(req), user: sentenceUserPrompt(req), maxTokens: MAX_TRANSLATION_TOKENS }, opts);
+}
+
+async function streamReply(prompt: { system: string; user: string; maxTokens: number }, opts: HintOptions): Promise<HintResult> {
   const { signal, onText, model = DEFAULT_HINT_MODEL } = opts;
   const apiKey = opts.apiKey.trim();
   if (!apiKey) throw new HintError('no_api_key');
@@ -95,11 +107,11 @@ export async function streamHint(req: HintRequest, opts: HintOptions): Promise<H
         headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': API_VERSION },
         body: JSON.stringify({
           model,
-          max_tokens: MAX_TOKENS,
+          max_tokens: prompt.maxTokens,
           stream: true,
           output_config: { effort: 'low' },
-          system: systemPrompt(req),
-          messages: [{ role: 'user', content: userPrompt(req) }],
+          system: prompt.system,
+          messages: [{ role: 'user', content: prompt.user }],
         }),
         credentials: 'omit',
         signal,

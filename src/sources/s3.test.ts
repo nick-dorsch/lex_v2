@@ -25,7 +25,7 @@ const s3Error = (status: number, code: string, message = '') =>
   new Response(`<Error><Code>${code}</Code><Message>${message}</Message></Error>`, { status });
 
 function setup(overrides: Partial<S3Config>, ...responses: (Response | Error)[]) {
-  const fetch = vi.fn(async (_url: string) => {
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => {
     const next = responses.shift()!;
     if (next instanceof Error) throw next;
     return next;
@@ -34,7 +34,11 @@ function setup(overrides: Partial<S3Config>, ...responses: (Response | Error)[])
     { ...config, ...overrides },
     { fetch: fetch as unknown as typeof globalThis.fetch },
   );
-  return { source, url: (call = 0) => new URL(fetch.mock.calls[call][0]) };
+  return {
+    source,
+    url: (call = 0) => new URL(fetch.mock.calls[call][0]),
+    init: (call = 0) => fetch.mock.calls[call][1] as RequestInit & { headers: Record<string, string> },
+  };
 }
 
 describe('list', () => {
@@ -144,5 +148,54 @@ describe('test', () => {
 
   it('resolves for a readable bucket', async () => {
     await expect(setup({}, new Response(listing([]))).source.test()).resolves.toBeUndefined();
+  });
+});
+
+describe('files', () => {
+  const ok = (body: string | null = null, etag = '"abc"') => new Response(body, { status: 200, headers: { etag } });
+  const bytes = new TextEncoder().encode('abc');
+
+  it('writes a file with its hash signed', async () => {
+    const { source, url, init } = setup({}, ok());
+    expect(await source.write('mis libros/lex/a.gz', bytes, 'application/gzip')).toEqual({ etag: 'abc' });
+    expect(url().href).toBe('https://acc.r2.cloudflarestorage.com/books/mis%20libros/lex/a.gz');
+    expect(init()).toMatchObject({ method: 'PUT', body: bytes });
+    expect(init().headers).toMatchObject({
+      'content-type': 'application/gzip',
+      'x-amz-content-sha256': 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    });
+    expect(init().headers.authorization).toContain('SignedHeaders=host;x-amz-content-sha256;x-amz-date,');
+  });
+
+  it('reads a file and its version, or null if there is none', async () => {
+    const { source, init } = setup({}, ok('abc', 'W/"v1"'), s3Error(404, 'NoSuchKey'), s3Error(404, 'NoSuchBucket'));
+    expect(await source.read('a')).toEqual({ body: bytes, etag: 'v1' });
+    expect(init().method).toBe('GET');
+    expect(await source.read('a')).toBeNull();
+    await expect(source.read('a')).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('asks for the version alone', async () => {
+    const { source, init } = setup({}, ok(), new Response(null, { status: 404 }), new Response(null, { status: 403 }));
+    expect(await source.stat('a')).toEqual({ etag: 'abc' });
+    expect(init().method).toBe('HEAD');
+    expect(await source.stat('a')).toBeNull();
+    await expect(source.stat('a')).rejects.toMatchObject({ code: 'auth' });
+  });
+
+  it('copies within the bucket, and notices a failure reported as success', async () => {
+    const { source, url, init } = setup({}, ok('<CopyObjectResult/>'), ok('<Error><Code>InternalError</Code></Error>'));
+    await source.copy('é/a', 'é/b');
+    expect(url().pathname).toBe('/books/%C3%A9/b');
+    expect(init().headers['x-amz-copy-source']).toBe('/books/%C3%A9/a');
+    expect(init().headers.authorization).toContain('x-amz-copy-source');
+    await expect(source.copy('a', 'b')).rejects.toMatchObject({ code: 'unknown' });
+  });
+
+  it('says so when the key can only read', async () => {
+    const { source } = setup({}, s3Error(403, 'AccessDenied'), s3Error(403, 'SignatureDoesNotMatch'), new TypeError('offline'));
+    await expect(source.write('a', bytes, 'x/y')).rejects.toMatchObject({ code: 'auth', message: expect.stringContaining('permission to write') });
+    await expect(source.write('a', bytes, 'x/y')).rejects.toMatchObject({ code: 'auth', message: expect.stringContaining('secret') });
+    await expect(source.write('a', bytes, 'x/y')).rejects.toMatchObject({ code: 'network' });
   });
 });

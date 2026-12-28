@@ -113,6 +113,6 @@ describe('lookup', () => {
   });
 
   it('exposes build metadata', async () => {
-    expect(await dictionaryMeta(db)).toMatchObject({ schemaVersion: 1, language: 'es', nativeLanguage: 'en', license: 'CC BY-SA 4.0' });
+    expect(await dictionaryMeta(db)).toMatchObject({ schemaVersion: 2, language: 'es', nativeLanguage: 'en', license: 'CC BY-SA 4.0' });
   });
 });

@@ -3,7 +3,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import type { DictionaryEntry, DictionaryResult } from '@/dictionary';
 import { colors, fonts, space, type } from '@/theme';
 
-import type { HintState } from './useReader';
+import type { HintState, Reply } from './useReader';
 
 const MAX_SENSES = 6;
 
@@ -17,13 +17,22 @@ export function HintBody({ hint }: { hint: HintState }) {
 
       <Text style={styles.label}>In this sentence</Text>
       {hint.text ? <Text style={styles.hint}>{hint.text}</Text> : null}
-      {hint.loading && !hint.text && (
+      <ReplyStatus reply={hint} />
+    </>
+  );
+}
+
+/** Goes under a reply's text: that it is on its way, or what went wrong. */
+export function ReplyStatus({ reply }: { reply: Reply }) {
+  return (
+    <>
+      {reply.loading && !reply.text && (
         <View style={styles.loading}>
           <ActivityIndicator size="small" color={colors.gold} />
           <Text style={styles.subtle}>Thinking…</Text>
         </View>
       )}
-      {hint.error && <Text style={[styles.subtle, hint.text ? { marginTop: space.sm } : null]}>{hint.error}</Text>}
+      {reply.error && <Text style={[styles.subtle, reply.text ? { marginTop: space.sm } : null]}>{reply.error}</Text>}
     </>
   );
 }

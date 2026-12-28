@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 
+import { applyPendingProgress } from '@/backup/merge';
 import { baseLanguage, LANGUAGES } from '@/core/language';
 import { insertBook } from '@/db/store';
 import { parseEpub, segmentBook } from '@/epub';
@@ -58,6 +59,8 @@ export async function importBook(
     });
     // Revision orders words by how often they occur in the books.
     await indexBooks(db);
+    // The book itself is in by now, so it opens from the start rather than not at all.
+    await applyPendingProgress(db, id).catch(() => {});
     return id;
   } finally {
     if (download.exists) download.delete();

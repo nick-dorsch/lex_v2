@@ -61,6 +61,9 @@ export const isTappable = (word: string) => /^['’]?\p{L}[\p{L}\p{M}'’.·-]*$
 
 export const isUsable = (r: WiktextractRecord) => isTappable(r.word) && !SKIPPED_POS.has(r.pos);
 
+/** An expression of several words ("echar de menos"), kept so that it can be found in a sentence. */
+export const isPhrase = (r: WiktextractRecord) => /\S\s+\S/.test(r.word) && r.pos !== 'name' && !SKIPPED_POS.has(r.pos);
+
 export function extractSenses(record: WiktextractRecord): { senses: PackedSense[]; dated: boolean; links: FormLink[] } {
   const senses: { packed: PackedSense; dated: boolean }[] = [];
   const links: FormLink[] = [];

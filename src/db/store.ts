@@ -196,6 +196,19 @@ export async function setWordStatus(db: SqlDriver, language: string, word: strin
   );
 }
 
+/**
+ * Records where an expression was met, as importing a book does for every word: revision
+ * shows that sentence with it.
+ */
+export async function noteExpression(db: SqlDriver, language: string, key: string, bookId: number, sentence: number): Promise<void> {
+  await db.run('INSERT OR IGNORE INTO book_words (language, word, book_id, count, first_sentence) VALUES (?, ?, ?, 1, ?)', [
+    language,
+    key,
+    bookId,
+    sentence,
+  ]);
+}
+
 export async function getVocabCounts(db: SqlDriver, language: string): Promise<VocabCounts> {
   const rows = await db.all<{ status: WordStatus; n: number }>(
     'SELECT status, COUNT(*) AS n FROM words WHERE language = ? GROUP BY status',

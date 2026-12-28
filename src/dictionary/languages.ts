@@ -13,6 +13,13 @@ export interface DictionaryLanguage {
     affixes: string[],
     reading: { pos: string; headword: string; description?: string },
   ): number;
+  /**
+   * How an expression's words are matched against a text, or null if it is not worth marking.
+   * `verb` is the index of the word that is conjugated in a text, or -1.
+   */
+  phraseWords?(words: string[], pos: string): { words: string[]; verb: number } | null;
+  /** The form of a lemma that expressions are listed under ("ponerse" -> "poner"). */
+  phraseLemma?(lemma: string): string;
 }
 
 /**
@@ -41,9 +48,33 @@ function splitSpanishClitics(word: string): AffixSplit[] {
   return first ? [split(stem, [first, last]), split(stem + first, [last])] : [split(stem, [last])];
 }
 
+/** A reflexive infinitive is matched by its verb alone: "se puso de acuerdo" is "ponerse de acuerdo". */
+const spanishLemma = (word: string) => word.replace(/^(.+[aeií]r)se$/, '$1');
+
+/** Multi-word conjunctions, pronouns and the like are grammar, met too often to mark. */
+const SPANISH_GRAMMAR = new Set(['conj', 'pron', 'det', 'num', 'particle', 'article', 'contraction']);
+
+/** Expressions made only of these are grammar ("lo que", "para que"), not something to learn as a unit. */
+const SPANISH_FUNCTION_WORDS = new Set(
+  `a al ante así aun aún bajo como cómo con cual cuál cuando cuándo de del desde donde dónde el ella ellas ello ellos en entre
+   es esa ese eso esta este esto ha hay la las le les lo los me mi más muy ni no nos o os para pero por porque que qué quien
+   quién se si sí sin sobre su sus te ti tu tus un una uno unas unos y ya yo él tú mí todo toda todos todas muy bien`.split(/\s+/),
+);
+
 export const DICTIONARY_LANGUAGES: Record<string, DictionaryLanguage> = {
   es: {
     splitAffixes: splitSpanishClitics,
+    phraseLemma: spanishLemma,
+    phraseWords: (raw, pos) => {
+      if (SPANISH_GRAMMAR.has(pos)) return null;
+      const words = raw.map(spanishLemma);
+      const verb = pos === 'verb' ? words.findIndex((w) => /[aeií]r$/.test(w)) : -1;
+      // "ser de" and "acabar de" are found wherever the verb meets the preposition: too often to mean anything.
+      const content = words.filter((w, i) => i !== verb && !SPANISH_FUNCTION_WORDS.has(w)).length;
+      // A noun with its article ("la vida") is just the noun.
+      if (content < (pos === 'noun' ? 2 : 1)) return null;
+      return { words, verb };
+    },
     affixFit: (word, affixes, { pos, headword, description }) => {
       if (pos !== 'verb') return 0;
       if (!description) return /[aeií]r$/.test(headword) ? 2 : 0;

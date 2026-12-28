@@ -1,5 +1,5 @@
 /** Contract between tools/dictionary (writer) and lookup.ts (reader). */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /** Stands for the lemma in `descr.text`, so "plural of ~" is stored once. */
 export const LEMMA_MARK = '~';
@@ -32,7 +32,28 @@ export const SCHEMA = `
     entries TEXT,
     forms TEXT
   ) WITHOUT ROWID;
+  CREATE TABLE phrase (
+    first TEXT NOT NULL,
+    key TEXT NOT NULL,
+    headword TEXT NOT NULL,
+    verb INTEGER NOT NULL,
+    PRIMARY KEY (first, key)
+  ) WITHOUT ROWID;
 `;
+
+/**
+ * A row of `phrase`: an expression of several words that has an entry of its own. `key` is its
+ * words, normalised and joined by spaces, as they are matched against a sentence (see
+ * DictionaryLanguage.phraseWords); `first` is the first of them. Word `verb` is conjugated in
+ * a text and may be parted from the rest ("echaba mucho de menos"); -1 if no word is: the
+ * others are only found as they are written here.
+ */
+export interface PhraseRow {
+  first: string;
+  key: string;
+  headword: string;
+  verb: number;
+}
 
 /** `fold` is null when equal to `key`, which keeps this index to accented words. */
 export const INDEXES = `CREATE INDEX word_fold ON word(fold) WHERE fold IS NOT NULL;`;
